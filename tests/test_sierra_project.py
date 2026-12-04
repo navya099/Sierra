@@ -65,9 +65,15 @@ def test_project_horizontal_design_round_trip(project):
     design.horizontal_design = HorizontalDesign(
         ((1000.0, 2000.0, 0.0), (1500.5, 2800.0, 3200.0), (1700.0, 3700.0, 0.0)),
         start_sta=100.0, design_speed=200, station_interval=25, ballast='콘크리트도상',
+        curve_types=((1, 'simplecurve'),),
     )
     save_project(design, path)
     assert load_project(path) == design
+
+    raw = json.loads(path.read_text(encoding='utf-8'))
+    del raw['horizontal_design']['curve_types']
+    path.write_text(json.dumps(raw), encoding='utf-8')
+    assert load_project(path).horizontal_design.curve_types == ()
 
 
 def test_legacy_titleblock_config_migrates_into_project_metadata(project):

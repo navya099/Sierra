@@ -39,6 +39,7 @@ def calculate_horizontal_plan(design: HorizontalDesign) -> HorizontalPlan:
         raw_lines=[[str(value) for value in row] for row in design.ip_rows],
         start_sta=design.start_sta, unit=design.station_interval,
         design_speed=design.design_speed, ballast=design.ballast,
+        type_overrides=dict(design.curve_types),
     )
     try:
         result = service.AlignmentService().calculate_only(inputs)

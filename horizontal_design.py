@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from ezdxf.document import Drawing
 
+CURVE_TYPES = {'단곡선': 'simplecurve', '완화곡선': 'cubic'}
+
 
 @dataclass(frozen=True)
 class HorizontalDesign:
@@ -15,6 +17,7 @@ class HorizontalDesign:
     design_speed: int = 250
     station_interval: int = 20
     ballast: str = '자갈도상'
+    curve_types: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -30,7 +33,7 @@ def load_horizontal_design(data):
     if data is None:
         return None
     keys = {'ip_rows', 'start_sta', 'design_speed', 'station_interval', 'ballast'}
-    if not isinstance(data, dict) or data.keys() != keys:
+    if not isinstance(data, dict) or not keys <= data.keys() <= keys | {'curve_types'}:
         raise ValueError('평면선형 설계 입력 형식이 올바르지 않습니다.')
 
     def number(value, label):
@@ -66,6 +69,20 @@ def load_horizontal_design(data):
     if rows[0][2] or rows[-1][2]:
         raise ValueError('BP와 EP의 반경은 0으로 입력하세요.')
 
+    overrides = {}
+    curve_types = data.get('curve_types', ())
+    if not isinstance(curve_types, (list, tuple)):
+        raise ValueError('IP별 곡선 형식 목록을 확인하세요.')
+    for entry in curve_types:
+        if not isinstance(entry, (list, tuple)) or len(entry) != 2:
+            raise ValueError('IP 번호와 곡선 형식을 확인하세요.')
+        index, kind = entry
+        if type(index) is not int or not 1 <= index < len(rows) - 1 or index in overrides:
+            raise ValueError(f'곡선 형식의 IP 번호가 올바르지 않거나 중복되었습니다: {index}')
+        if kind not in CURVE_TYPES.values() or rows[index][2] == 0:
+            raise ValueError(f'IP {index}: 곡선 형식과 반경을 확인하세요.')
+        overrides[index] = kind
+
     origin = number(data['start_sta'], '시작 측점')
     if origin < 0:
         raise ValueError('시작 측점은 0 이상이어야 합니다.')
@@ -74,4 +91,5 @@ def load_horizontal_design(data):
     return HorizontalDesign(
         tuple(rows), origin, positive_int('design_speed', '설계속도'),
         positive_int('station_interval', '측점 간격'), data['ballast'],
+        tuple(sorted(overrides.items())),
     )

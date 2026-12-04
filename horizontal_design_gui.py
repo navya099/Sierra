@@ -3,7 +3,7 @@ import re
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from horizontal_design import HorizontalDesign, load_horizontal_design
+from horizontal_design import CURVE_TYPES, HorizontalDesign, load_horizontal_design
 
 
 def edit_horizontal_design(parent, design, on_apply):
@@ -13,11 +13,20 @@ def edit_horizontal_design(parent, design, on_apply):
     window.transient(parent)
     frame = ttk.Frame(window, padding=12)
     frame.pack(fill='both', expand=True)
-    ttk.Label(frame, text='한 행에 E, N, R(m)을 입력하세요. BP와 EP의 R은 0입니다.').pack(anchor='w')
+    ttk.Label(frame, text='행마다 E, N, R(m)을 입력하세요. BP와 EP의 R은 0입니다.').pack(anchor='w')
+    ttk.Label(frame, text='IP의 네 번째 칸에 단곡선 또는 완화곡선을 지정할 수 있습니다. 생략하면 자동 계산합니다.').pack(anchor='w')
     ttk.Label(frame, text='쉼표, 공백 또는 탭으로 구분합니다.').pack(anchor='w')
     coordinates = tk.Text(frame, width=56, height=10, wrap='none', undo=True)
     coordinates.pack(fill='both', expand=True, pady=(4, 8))
-    coordinates.insert('1.0', '\n'.join(', '.join(str(value) for value in row) for row in current.ip_rows))
+    labels = {kind: label for label, kind in CURVE_TYPES.items()}
+    overrides = dict(current.curve_types)
+    lines = []
+    for index, row in enumerate(current.ip_rows):
+        line = ', '.join(str(value) for value in row)
+        if index in overrides:
+            line += ', ' + labels[overrides[index]]
+        lines.append(line)
+    coordinates.insert('1.0', '\n'.join(lines))
 
     settings = ttk.Frame(frame)
     settings.pack(fill='x')
@@ -37,8 +46,21 @@ def edit_horizontal_design(parent, design, on_apply):
         raw = coordinates.get('1.0', 'end-1c').strip()
         try:
             if raw:
-                rows = [re.split(r'\s*,\s*|\s+', line.strip()) for line in raw.splitlines() if line.strip()]
-                result = load_horizontal_design({key: var.get() for key, var in fields.items()} | {'ip_rows': rows})
+                rows = []
+                curve_types = []
+                for line in raw.splitlines():
+                    if not line.strip():
+                        continue
+                    row = re.split(r'\s*,\s*|\s+', line.strip())
+                    if len(row) == 4:
+                        label = row.pop()
+                        if label not in CURVE_TYPES:
+                            raise ValueError(f'{len(rows) + 1}행: 곡선 형식은 단곡선 또는 완화곡선을 입력하세요.')
+                        curve_types.append((len(rows), CURVE_TYPES[label]))
+                    rows.append(row)
+                result = load_horizontal_design({key: var.get() for key, var in fields.items()} | {
+                    'ip_rows': rows, 'curve_types': curve_types,
+                })
             elif design is not None:
                 if not messagebox.askyesno('평면선형 입력 삭제', '프로젝트의 평면선형 설계 입력을 삭제할까요?', parent=window):
                     return
