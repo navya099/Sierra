@@ -63,11 +63,21 @@ class PlanIpStyle:
     text: TextStyle
     table: TextStyle
 
+
+@dataclass(frozen=True, slots=True)
+class PlanCurveStyle:
+    """Absolute output DXF dimensions. None keeps the source dimensions."""
+
+    text_height: float | None = None
+    leader_length: float | None = None
+
+
 @dataclass(frozen=True, slots=True)
 class PlanAnnotationStyle:
     station: PlanStationStyle
     vip: PlanVipStyle
     ip: PlanIpStyle
+    curve: PlanCurveStyle = PlanCurveStyle()
 
 def _default_plan(horizontal_scale: int) -> dict[str, Any]:
     """Compatibility fallback ONLY for old presets missing annotations.plan.
@@ -140,6 +150,7 @@ def plan_style_from_preset(preset: Mapping[str, Any]) -> PlanAnnotationStyle:
             ),
         )
 
+    curve = plan.get('curve', {})
     return PlanAnnotationStyle(
         station=PlanStationStyle(
             km=station_symbol('km'), main=station_symbol('main'),
@@ -152,4 +163,6 @@ def plan_style_from_preset(preset: Mapping[str, Any]) -> PlanAnnotationStyle:
             leader=LeaderStyle(float(leader['stem_length']),
                                float(leader['arm_length']), leader['color']),
         ),
-    ip=ip_style,)
+        ip=ip_style,
+        curve=PlanCurveStyle(**curve),
+    )

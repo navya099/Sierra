@@ -150,8 +150,18 @@ def validate_layout_v2(layout):
         plan_keys = ('station', 'vip')
         if 'ip' in plan:
             plan_keys += ('ip',)
+        if 'curve' in plan:
+            plan_keys += ('curve',)
 
         _object(plan, plan_keys, 'layout.annotations.plan')
+
+        if 'curve' in plan:
+            curve = plan['curve']
+            prefix = 'layout.annotations.plan.curve'
+            _object(curve, ('text_height', 'leader_length'), prefix)
+            for key, value in curve.items():
+                if value is not None:
+                    _num(value, f'{prefix}.{key}')
 
         if 'ip' in plan:
             ip = plan['ip']

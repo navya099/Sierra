@@ -14,6 +14,26 @@ DEFAULT_LAYERS = ('km심볼','200심볼','보조심볼','km문자','200문자','
 def _inside(p, rect=PLAN_RECT, margin=0):
     return rect[0]+margin <= p[0] <= rect[2]-margin and rect[1]+margin <= p[1] <= rect[3]-margin
 
+
+def _text_fits(entity, rect):
+    ext = bbox.extents([entity], fast=True)
+    if not ext.has_data:
+        return False
+    xmin, ymin, xmax, ymax = rect
+    return (ext.extmin.x >= xmin - 1e-6 and ext.extmin.y >= ymin - 1e-6
+            and ext.extmax.x <= xmax + 1e-6 and ext.extmax.y <= ymax + 1e-6)
+
+
+def _resize_leader(start, end, length, fixed_end):
+    original_length = math.dist(start, end)
+    if original_length <= 1e-8:
+        return start, end
+    anchor, free = (end, start) if fixed_end else (start, end)
+    factor = length / original_length
+    resized = tuple(a + (b - a) * factor for a, b in zip(anchor, free))
+    return (resized, anchor) if fixed_end else (anchor, resized)
+
+
 def _station_of_point(point, points, distances, station_origin):
     """Project a source DXF XY point onto FL and return (absolute station, offset)."""
     px, py = point[0], point[1]
@@ -58,9 +78,8 @@ def render_plan_entities(source_doc, target_doc, transform, angle_rad, horizonta
     Source entities in IP_Block_* are deliberately excluded: their absolute block coordinates
     and zero insertion require a separate safe block handler.
     """
-    # REG2-2-D1: Station styles affect copied km/200 entities only.
-    # Auxiliary markers, curve annotations, ticks and VIP are unchanged.
     station_styles = {}
+    curve_style = None
     if plan_style is not None:
         station_styles = {
             'km심볼': plan_style.station.km.symbol,
@@ -68,6 +87,7 @@ def render_plan_entities(source_doc, target_doc, transform, angle_rad, horizonta
             '200심볼': plan_style.station.main.symbol,
             '200문자': plan_style.station.main.text,
         }
+        curve_style = plan_style.curve
     src=source_doc.modelspace(); dst=target_doc.modelspace()
     # REG2-1: annotation scale
     annotation_scale = horizontal_scale / 1000.0
@@ -80,9 +100,6 @@ def render_plan_entities(source_doc, target_doc, transform, angle_rad, horizonta
         "200문자",
         "보조문자",
     }
-
-    # Only station labels and symbols are scaled in REG2-1.
-    # Curve annotations retain their REG1 dimensions.
 
     if plan_rect is None:
         factor = horizontal_scale / 1000.0
@@ -102,6 +119,8 @@ def render_plan_entities(source_doc, target_doc, transform, angle_rad, horizonta
         )
         if layer.casefold() not in selected: continue
         typ=e.dxftype()
+        curve_layer = layer.casefold() == '곡선제원문자'.casefold()
+        curve_height = curve_style.text_height if curve_layer and curve_style is not None else None
         if layer not in target_doc.layers:
             orig=source_doc.layers.get(layer) if layer in source_doc.layers else None
             target_doc.layers.new(layer,dxfattribs={'color':orig.dxf.get('color',7) if orig is not None else 7})
@@ -142,14 +161,16 @@ def render_plan_entities(source_doc, target_doc, transform, angle_rad, horizonta
                     (sheet_end is not None and sta > sheet_end+1e-5)):
                     counts['skipped'] += 1
                     continue
-        if typ=='TEXT' and layer.casefold() == '곡선제원문자'.casefold():
-            sta=_curve_text_station(e.dxf.text)
+        if curve_layer and (typ == 'TEXT' or (typ == 'MTEXT' and curve_height is not None)):
+            sta = _curve_text_station(e.dxf.text if typ == 'TEXT' else e.plain_text())
             if sta is not None and ((sheet_start is not None and sta < sheet_start-1e-3) or
                                     (sheet_end is not None and sta > sheet_end+1e-3)):
                 counts['curve_text_station_excluded']+=1
                 counts['skipped']+=1
                 continue
         leader = typ=='LINE' and layer.casefold() == '곡선인출선'.casefold()
+        leader_length = curve_style.leader_length if leader and curve_style is not None else None
+        fixed_end = False
         if leader and fl_points is not None:
             # Use the endpoint nearest to FL; v9 leader direction is not guaranteed.
             cached = station_cache.get(e.dxf.handle) if station_cache is not None else None
@@ -158,13 +179,17 @@ def render_plan_entities(source_doc, target_doc, transform, angle_rad, horizonta
             else:
                 sta0, offset0 = _station_of_point(e.dxf.start, fl_points, fl_distances, station_origin)
                 sta1, offset1 = _station_of_point(e.dxf.end, fl_points, fl_distances, station_origin)
-                sta, offset = (sta0, offset0) if offset0 <= offset1 else (sta1, offset1)
+                fixed_end = offset1 < offset0
+                sta, offset = (sta1, offset1) if fixed_end else (sta0, offset0)
             if (sta is None or offset > 2.0 or
                 (sheet_start is not None and sta < sheet_start-1e-5) or
                 (sheet_end is not None and sta > sheet_end+1e-5)):
                 counts['curve_leader_station_excluded']+=1
                 counts['skipped']+=1
                 continue
+            if leader_length is not None and cached is not None:
+                xy = position_at(sta - station_origin, fl_points, fl_distances)
+                fixed_end = math.dist(tuple(e.dxf.end)[:2], xy) < math.dist(tuple(e.dxf.start)[:2], xy)
         if typ=='LINE':
             # Tick lines are centered on FL; sheet membership must be checked
             # BEFORE geometric clipping (otherwise later stations can leak in).
@@ -178,10 +203,11 @@ def render_plan_entities(source_doc, target_doc, transform, angle_rad, horizonta
                     counts['skipped'] += 1
                     continue
             a=transform(e.dxf.start);b=transform(e.dxf.end)
+            if leader_length is not None:
+                a, b = _resize_leader(a, b, leader_length, fixed_end)
             if leader and matchlines is not None:
                 original=(a,b)
                 for (point,tangent),keep_positive in zip(matchlines,(True,False)):
-                    if (a,b) is None: break
                     segment_match=_clip_halfplane(a,b,point,tangent,keep_positive)
                     if segment_match is None:
                         a=b=None
@@ -208,29 +234,31 @@ def render_plan_entities(source_doc, target_doc, transform, angle_rad, horizonta
         elif typ=='TEXT':
             p=transform(e.dxf.insert)
             # Anchor-based filtering; text extents are not clipped in this version.
-            if _inside(p,rect=plan_rect,margin=0) or layer.casefold() == '곡선제원문자'.casefold():
-                attrs.update(insert=p,height=(station_style.height if station_style is not None else e.dxf.get('height',2.5)*k),
+            if _inside(p,rect=plan_rect,margin=0) or curve_layer:
+                height = station_style.height if station_style is not None else e.dxf.get('height', 2.5) * k
+                attrs.update(insert=p,height=curve_height if curve_height is not None else height,
                              rotation=(e.dxf.get('rotation',0)-math.degrees(angle_rad))%360)
                 if e.dxf.hasattr('style') and e.dxf.style in target_doc.styles:attrs['style']=e.dxf.style
                 if e.dxf.hasattr('width'):attrs['width']=e.dxf.width
                 created=dst.add_text(e.dxf.text,dxfattribs=attrs)
-                if layer.casefold() == '곡선제원문자'.casefold():
-                    ext=bbox.extents([created],fast=True)
-                    if (not ext.has_data or ext.extmin.x < plan_rect[0]-1e-6 or
-                        ext.extmin.y < plan_rect[1]-1e-6 or
-                        ext.extmax.x > plan_rect[2]+1e-6 or
-                        ext.extmax.y > plan_rect[3]+1e-6):
-                        dst.delete_entity(created);counts['skipped']+=1
-                        counts['curve_text_frame_excluded']+=1
-                        continue
+                if curve_layer and not _text_fits(created, plan_rect):
+                    dst.delete_entity(created);counts['skipped']+=1
+                    counts['curve_text_frame_excluded']+=1
+                    continue
                 counts['TEXT']+=1
             else:counts['skipped']+=1
         elif typ=='MTEXT':
             p=transform(e.dxf.insert)
             if _inside(p,rect=plan_rect,margin=0):
-                attrs.update(insert=p,char_height=(station_style.height if station_style is not None else e.dxf.get('char_height',2.5)*k),
+                height = station_style.height if station_style is not None else e.dxf.get('char_height', 2.5) * k
+                attrs.update(insert=p,char_height=curve_height if curve_height is not None else height,
                              rotation=(e.dxf.get('rotation',0)-math.degrees(angle_rad))%360)
-                dst.add_mtext(e.text,dxfattribs=attrs);counts['MTEXT']+=1
+                created = dst.add_mtext(e.text, dxfattribs=attrs)
+                if curve_height is not None and not _text_fits(created, plan_rect):
+                    dst.delete_entity(created);counts['skipped']+=1
+                    counts['curve_text_frame_excluded']+=1
+                    continue
+                counts['MTEXT']+=1
             else:counts['skipped']+=1
         else:counts['skipped']+=1
     return counts

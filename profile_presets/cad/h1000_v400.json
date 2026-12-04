@@ -191,6 +191,10 @@
         "layer": "STRUCTURE_LABEL_PLAN"
       },
       "plan": {
+        "curve": {
+          "text_height": null,
+          "leader_length": null
+        },
         "station": {
           "km": {
             "enabled": true,
