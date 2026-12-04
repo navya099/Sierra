@@ -1,13 +1,14 @@
 """Versioned Sierra project files referencing the original drawing inputs."""
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import json
 import math
 import os
 from pathlib import Path
 import tempfile
 
+from combined_plan_profile.titleblock_attributes_v1_9a import load_titleblock_config, validate_titleblock_config
 from structure_engine import StructureSegment
 
 
@@ -15,8 +16,9 @@ METADATA_DEFAULTS = {
     'project_name': '', 'route_name': '',
     'left_direction': '서울쪽', 'right_direction': '부산쪽',
 }
+TITLEBLOCK_METADATA_TAGS = {'project_name': 'TD_CNAME', 'route_name': 'TD_RLNAME'}
 DRAWING_PATH_FIELDS = (
-    'plan', 'output_dir', 'template', 'titleblock_config', 'structures_csv',
+    'plan', 'output_dir', 'template', 'structures_csv',
     'structure_settings_json', 'structure_label_preset',
     'report_preset',
 )
@@ -44,6 +46,7 @@ class SierraProject:
     structure_settings: dict
     use_structures: bool
     use_structure_settings: bool
+    titleblock: dict = field(default_factory=lambda: validate_titleblock_config({}))
 
 
 def _number(value, label, *, positive=False):
@@ -131,7 +134,17 @@ def _read_segments(value):
     return segments
 
 
-def load_project(path: Path) -> SierraProject:
+def _business_titleblock(metadata, titleblock):
+    fields = _text_fields(metadata, METADATA_DEFAULTS, 'metadata')
+    config = validate_titleblock_config(titleblock)
+    for key, tag in TITLEBLOCK_METADATA_TAGS.items():
+        value = config['attributes'].pop(tag, '')
+        if not fields[key].strip():
+            fields[key] = value
+    return fields, config
+
+
+def load_project(path: Path, *, on_warning=None) -> SierraProject:
     path = path.resolve()
     data = _object(json.loads(path.read_text(encoding='utf-8-sig')), 'Sierra 프로젝트')
     if data.get('format') != 'sierra-project' or type(data.get('version')) is not int or data['version'] != 1:
@@ -145,10 +158,26 @@ def load_project(path: Path) -> SierraProject:
     def decode(value):
         return _decode_path(value, path.parent)
 
+    metadata = dict(_object(data.get('metadata'), 'metadata'))
+    drawing = dict(_object(data.get('drawing'), 'drawing'))
+    legacy_titleblock = drawing.pop('titleblock_config', '')
+    if 'titleblock' in metadata:
+        titleblock = metadata.pop('titleblock')
+    else:
+        titleblock = {}
+        if legacy_titleblock:
+            if not isinstance(legacy_titleblock, str):
+                raise ValueError('기존 도각 설정 경로는 문자열이어야 합니다.')
+            try:
+                titleblock = load_titleblock_config(decode(legacy_titleblock))
+            except (OSError, ValueError) as exc:
+                if on_warning is not None:
+                    on_warning(f'기존 도각 설정을 가져오지 못했습니다. 사업 정보에서 확인하세요: {exc}')
+    metadata, titleblock = _business_titleblock(metadata, titleblock)
     return SierraProject(
         profile=profile,
-        metadata=_text_fields(data.get('metadata'), METADATA_DEFAULTS, 'metadata'),
-        drawing=_map_paths(_text_fields(data.get('drawing'), DRAWING_DEFAULTS, 'drawing'),
+        metadata=metadata,
+        drawing=_map_paths(_text_fields(drawing, DRAWING_DEFAULTS, 'drawing'),
                            DRAWING_PATH_FIELDS, decode),
         interval=_number(data.get('interval'), '증분측점 간격', positive=True),
         auto_watch=_bool(data, 'auto_watch'),
@@ -158,6 +187,7 @@ def load_project(path: Path) -> SierraProject:
                                       STRUCTURE_PATH_FIELDS, decode),
         use_structures=_bool(data, 'use_structures'),
         use_structure_settings=_bool(data, 'use_structure_settings'),
+        titleblock=titleblock,
     )
 
 
@@ -175,8 +205,10 @@ def save_project(project: SierraProject, path: Path) -> None:
         return _encode_path(value, path.parent)
 
     data = asdict(project)
+    metadata, titleblock = _business_titleblock(data['metadata'], data.pop('titleblock'))
     data.update(
         format='sierra-project', version=1, profile=encode(project.profile),
+        metadata=metadata | {'titleblock': titleblock},
         drawing=_map_paths(project.drawing, DRAWING_PATH_FIELDS, encode),
         structure_settings=_map_paths(project.structure_settings, STRUCTURE_PATH_FIELDS, encode),
     )

@@ -19,6 +19,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import ezdxf
 
+from combined_plan_profile.titleblock_attributes_v1_9a import validate_titleblock_config
 from dxf_watcher import DXFWatcher, atomic_csv_write
 from profile_scale import ProfileScale
 from sierra_project import (DRAWING_DEFAULTS, METADATA_DEFAULTS, PROJECT_FILETYPES,
@@ -90,6 +91,7 @@ class AlignmentGUI:
         self.dxf_path: Path | None = None
         self.project_path: Path | None = None
         self.project_file_var = tk.StringVar(value='저장된 프로젝트 없음')
+        self.project_titleblock = validate_titleblock_config({})
         self.project_metadata_vars = {key: tk.StringVar(value=value) for key, value in METADATA_DEFAULTS.items()}
         self.project_drawing_vars = {key: tk.StringVar(value=value) for key, value in DRAWING_DEFAULTS.items()}
         self._saved_project = None
@@ -331,35 +333,18 @@ class AlignmentGUI:
         if path:
             self.load_file(Path(path))
 
-    def edit_project_metadata(self):
-        win = tk.Toplevel(self.root)
-        win.title('사업 정보')
-        win.transient(self.root)
-        frame = ttk.Frame(win, padding=12)
-        frame.pack(fill='both', expand=True)
-        fields = {}
-        for row, (key, label) in enumerate((('project_name', '사업명'), ('route_name', '노선명'),
-                                           ('left_direction', '좌측방향'), ('right_direction', '우측방향'))):
-            ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=3)
-            field = ttk.Entry(frame, width=36)
-            field.insert(0, self.project_metadata_vars[key].get())
-            field.grid(row=row, column=1, sticky='ew', pady=3)
-            fields[key] = field
-        frame.columnconfigure(1, weight=1)
+    def edit_project_metadata(self, *, parent=None):
+        from project_metadata_gui import edit_project_metadata
 
-        def apply():
-            for key, field in fields.items():
-                self.project_metadata_vars[key].set(field.get().strip())
-            win.destroy()
+        def apply(metadata, titleblock):
+            for key, value in metadata.items():
+                self.project_metadata_vars[key].set(value)
+            self.project_titleblock = titleblock
 
-        buttons = ttk.Frame(frame)
-        buttons.grid(row=len(fields), column=0, columnspan=2, sticky='e', pady=(8, 0))
-        ttk.Button(buttons, text='적용', command=apply).pack(side='left', padx=5)
-        ttk.Button(buttons, text='취소', command=win.destroy).pack(side='left')
-        win.bind('<Return>', lambda event: apply())
-        win.bind('<Escape>', lambda event: win.destroy())
-        win.grab_set()
-        fields['project_name'].focus_set()
+        return edit_project_metadata(
+            parent or self.root, {key: var.get() for key, var in self.project_metadata_vars.items()},
+            self.project_titleblock, apply,
+        )
 
     def _snapshot_project(self, profile):
         interval = float(self.interval_var.get())
@@ -374,6 +359,7 @@ class AlignmentGUI:
             segments=list(self.structure_editor.segments),
             structure_settings=self.structure_editor.project_settings(),
             use_structures=has_structures, use_structure_settings=has_structures,
+            titleblock=validate_titleblock_config(self.project_titleblock),
         )
 
     def _confirm_project_replacement(self):
@@ -385,7 +371,8 @@ class AlignmentGUI:
             if self._saved_project is None:
                 unmodified = (not current.curve_lengths and not current.segments
                               and current.metadata == METADATA_DEFAULTS and current.drawing == DRAWING_DEFAULTS
-                              and current.structure_settings == self._default_structure_settings)
+                              and current.structure_settings == self._default_structure_settings
+                              and current.titleblock == validate_titleblock_config({}))
             else:
                 unmodified = current == self._saved_project
         except ValueError:
@@ -428,7 +415,7 @@ class AlignmentGUI:
             return
         try:
             path = Path(filename).resolve()
-            project = load_project(path)
+            project = load_project(path, on_warning=self._log)
             self._validate_project_curves(project)
             if not self._confirm_project_replacement():
                 return
@@ -436,6 +423,7 @@ class AlignmentGUI:
         except (OSError, ValueError, ezdxf.DXFError) as exc:
             messagebox.showerror('프로젝트 열기 실패', str(exc), parent=parent)
             return
+        self.project_titleblock = project.titleblock
         self.interval_var.set(str(project.interval))
         self.auto_var.set(project.auto_watch)
         self.vc_lengths = project.curve_lengths.copy()
@@ -513,6 +501,7 @@ class AlignmentGUI:
             if not self._confirm_project_replacement():
                 return
             self._set_project_file(None, None)
+            self.project_titleblock = validate_titleblock_config({})
             self.vc_lengths.clear()
             self.structure_editor.clear_for_new_project()
             for variables, defaults in ((self.project_metadata_vars, METADATA_DEFAULTS),
@@ -879,7 +868,7 @@ class AlignmentGUI:
         win.title('사용자 매뉴얼')
         win.geometry('670x430')
         content = (
-            '프로젝트 열기 / 저장\n사업 정보, 입력 도면 경로, 종곡선, 구조물과 종평면도 설정을 프로젝트 JSON으로 관리합니다.\n'
+            '프로젝트 열기 / 저장\n사업 정보와 도각 속성, 입력 도면 경로, 종곡선, 구조물과 종평면도 설정을 프로젝트에 저장합니다.\n'
             '프로젝트를 옮길 때는 연결된 입력 도면과 설정 파일도 함께 옮기세요.\n\n'
             '1. TXT 입력\n측점과 지반고를 공백으로 구분한 TXT를 불러옵니다.\n'
             'converted_dxf.dxf가 없을 때만 생성합니다. 기존 설계는 덮어쓰지 않습니다.\n\n'

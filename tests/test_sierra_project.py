@@ -57,6 +57,44 @@ def test_project_saved_before_unified_output_uses_default_report_settings(projec
     assert restored.drawing['horizontal_scale'] == '5000'
 
 
+def test_legacy_titleblock_config_migrates_into_project_metadata(project):
+    design, path = project
+    save_project(design, path)
+    data = json.loads(path.read_text(encoding='utf-8'))
+    del data['metadata']['titleblock']
+    data['metadata']['route_name'] = ''
+    legacy = path.parent / 'old-titleblock.json'
+    legacy.write_text(json.dumps({'drawing_title': '설계 도면', 'attributes': {
+        'TD_CNAME': '이전 사업명', 'TD_RLNAME': '이전 노선명', 'TD_CSTEP': '실시설계',
+    }}), encoding='utf-8')
+    data['drawing']['titleblock_config'] = legacy.name
+    path.write_text(json.dumps(data), encoding='utf-8')
+
+    migrated = load_project(path)
+    assert migrated.metadata['project_name'] == design.metadata['project_name']
+    assert migrated.metadata['route_name'] == '이전 노선명'
+    assert migrated.titleblock == {'drawing_title': '설계 도면', 'attributes': {'TD_CSTEP': '실시설계'}}
+    save_project(migrated, path)
+    legacy.unlink()
+    saved = json.loads(path.read_text(encoding='utf-8'))
+    assert 'titleblock_config' not in saved['drawing']
+    assert saved['metadata']['titleblock'] == migrated.titleblock
+    assert load_project(path) == migrated
+
+
+def test_missing_legacy_titleblock_keeps_project_available(project):
+    design, path = project
+    save_project(design, path)
+    data = json.loads(path.read_text(encoding='utf-8'))
+    del data['metadata']['titleblock']
+    data['drawing']['titleblock_config'] = 'missing.json'
+    path.write_text(json.dumps(data), encoding='utf-8')
+    warnings = []
+
+    assert load_project(path, on_warning=warnings.append) == design
+    assert len(warnings) == 1 and 'missing.json' in warnings[0]
+
+
 def test_project_save_preserves_input_and_previous_file_when_replace_fails(project, monkeypatch):
     design, path = project
     design.profile.write_bytes(b'original DXF')

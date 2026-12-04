@@ -19,7 +19,7 @@ from .plan_ip_lines_v1_8a import render_ip_lines
 from .plan_ip_labels_v1_8b import render_ip_labels
 from .plan_vip_annotations import render_plan_vips
 # v1.8-B.1: IP text/table hook is integrated in render_plan().
-from .titleblock_attributes_v1_9a import load_titleblock_config
+from .titleblock_attributes_v1_9a import load_titleblock_config, validate_titleblock_config
 import ezdxf
 from .structure_inputs_b8 import load_structures, load_drawing_settings
 from .plan_structure_renderer_b9 import build_structure_cache, render_structure_sheet
@@ -147,9 +147,12 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
           structure_label_preset=None,
           audit_mode='file',
           audit_debug=False, *, structures=None, profile_structure_settings=None,
-          plan_structure_settings=None, vertical_curve_station_lengths=None):
+          plan_structure_settings=None, vertical_curve_station_lengths=None, titleblock_config=None):
     """Build combined sheets from CLI files or in-memory design inputs."""
-    titleblock_config=load_titleblock_config(titleblock_config_path)
+    if titleblock_config is not None and titleblock_config_path is not None:
+        raise ValueError('도각 설정은 파일 또는 메모리 중 하나만 지정하세요.')
+    titleblock_config = (load_titleblock_config(titleblock_config_path) if titleblock_config is None
+                         else validate_titleblock_config(titleblock_config))
     if structures_csv is not None:
         if structures is not None:
             raise ValueError('구조물 목록은 CSV 또는 메모리 중 하나만 지정하세요.')

@@ -16,6 +16,7 @@ from sierra_project import DRAWING_DEFAULTS, METADATA_DEFAULTS
 from standalone_drawing import standalone_jobs
 from .combined_plan_profile_v1_8a import build
 from .plan_structure_renderer_b9 import PlanStructureSettings
+from .titleblock_attributes_v1_9a import validate_titleblock_config
 
 
 class DrawingOutputWindow(tk.Toplevel):
@@ -96,6 +97,9 @@ class DrawingOutputWindow(tk.Toplevel):
             ttk.Button(actions, text='프로젝트 저장', command=lambda: self.owner.save_current_project(
                 self.vars['profile'].get().strip(), parent=self)).pack(side='left', padx=4)
         ttk.Button(actions, text='닫기', command=self._close).pack(side='right')
+        if self.owner is not None:
+            ttk.Button(actions, text='사업 정보', command=lambda: self.owner.edit_project_metadata(
+                parent=self)).pack(side='right', padx=5)
         log_frame = ttk.LabelFrame(container, text='실행 로그', padding=5)
         log_frame.pack(fill='both', expand=True)
         self.log = tk.Text(log_frame, height=8, wrap='word', state='disabled')
@@ -146,7 +150,6 @@ class DrawingOutputWindow(tk.Toplevel):
         paths.pack(fill='x')
         self._path_rows(paths, [
             ('template', '도곽 DXF', [('DXF', '*.dxf')]),
-            ('titleblock_config', '도곽 설정 JSON', [('JSON', '*.json')]),
         ])
         fields = ttk.Frame(tab)
         fields.pack(fill='x', pady=3)
@@ -292,7 +295,7 @@ class DrawingOutputWindow(tk.Toplevel):
         preset, path = self._selected_preset()
         values.update(horizontal_scale=str(preset['horizontal_scale']), vertical_scale=str(preset['vertical_scale']),
                       structure_label_preset=str(Path(path).resolve()) if path else '')
-        for key in ('template', 'titleblock_config', 'structure_label_preset'):
+        for key in ('template', 'structure_label_preset'):
             if values[key]:
                 if not Path(values[key]).is_file():
                     raise ValueError(f'{key}: 선택한 파일이 없습니다.')
@@ -309,6 +312,7 @@ class DrawingOutputWindow(tk.Toplevel):
                 or any(path.resolve() == profile for path in folder.glob('종평면도(*).dxf'))):
             raise ValueError('출력 파일이 종단선형 원본과 충돌합니다. 다른 출력 폴더를 선택하세요.')
         vc = self.owner.vertical_curve_lengths_for(values['profile']) if self.owner else {}
+        values['titleblock'] = validate_titleblock_config(getattr(self.owner, 'project_titleblock', {}))
         segments, profile_settings, plan_settings = self._structure_inputs(profile)
         return values, vc, segments, profile_settings, plan_settings
 
@@ -354,6 +358,7 @@ class DrawingOutputWindow(tk.Toplevel):
                 f"종평면도 H{values['horizontal_scale']}/V{values['vertical_scale']} · "
                 f"시트 길이 {values['sheet_length']}m · 구조물 {len(segments)}개 · 종곡선 {len(vc)}개"
             )
+            self._append(f"도면 제목 · {values['titleblock']['drawing_title']}")
             self._append(f"출력 폴더 · {values['output_dir']}")
         except (ValueError, OSError, TypeError, ezdxf.DXFError) as exc:
             messagebox.showerror('입력 오류', str(exc), parent=self)
@@ -429,7 +434,7 @@ class DrawingOutputWindow(tk.Toplevel):
                 start_sta=float(values['start_sta']) if values['start_sta'] else None,
                 end_sta=float(values['end_sta']) if values['end_sta'] else None,
                 project_name=values['project_name'] or None, route_name=values['route_name'] or None,
-                titleblock_config_path=values['titleblock_config'] or None,
+                titleblock_config=values['titleblock'],
                 left_direction=values['left_direction'] or METADATA_DEFAULTS['left_direction'],
                 right_direction=values['right_direction'] or METADATA_DEFAULTS['right_direction'],
                 structure_label_preset=values['structure_label_preset'] or None,
