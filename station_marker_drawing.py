@@ -1,4 +1,4 @@
-"""Draw a station callout at the centre point of an alignment."""
+"""Draw a station callout with the lower line endpoint on the alignment."""
 from ezdxf.enums import TextEntityAlignment
 from ezdxf.math import Vec2
 
@@ -11,26 +11,24 @@ def markers_on_sheet(markers, start, end, *, last_sheet):
     return tuple(marker for marker in markers if start - tolerance <= marker.sta < stop)
 
 
-def draw_station_marker(doc, marker, point, *, tangent, style, layer, clip_axis, station_prefix):
+def draw_station_marker(doc, marker, anchor, *, axis, style, layer, station_prefix):
     msp = doc.modelspace()
     if layer not in doc.layers:
         doc.layers.new(layer, dxfattribs={'color': 1})
     if 'KOREAN' not in doc.styles:
         doc.styles.new('KOREAN', dxfattribs={'font': 'malgun.ttf'})
 
-    center = Vec2(point)
-    tangent = Vec2(tangent).normalize()
-    axis = Vec2(-tangent.y, tangent.x)
+    anchor = Vec2(anchor)
+    axis = Vec2(axis).normalize()
     # Keep the label reading toward the top of the sheet.
     if axis.y < 0 or (axis.y == 0 and axis.x < 0):
         axis = -axis
     name_side = Vec2(-axis.y, axis.x)
     radius = style.radius
+    center = anchor + axis * style.line_before
     attribs = {'layer': layer, 'color': 1}
-    segment = clip_axis(center - axis * style.line_before, center + axis * style.line_after)
-    if segment is not None and not Vec2(segment[0]).isclose(segment[1]):
-        msp.add_line(*segment, dxfattribs=attribs)
-    msp.add_circle(point, radius, dxfattribs=attribs)
+    msp.add_line(anchor, center + axis * style.line_after, dxfattribs=attribs)
+    msp.add_circle(center, radius, dxfattribs=attribs)
     hatch = msp.add_hatch(color=1, dxfattribs={'layer': layer})
     start = center - axis * radius
     end = center + axis * radius

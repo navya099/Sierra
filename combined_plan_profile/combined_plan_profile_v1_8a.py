@@ -382,21 +382,17 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
             _, edges = make_plan_matchline_polygon(a, b, station_origin, fl_points, fl_distances,
                                                    transform, rect=plan_rect)
 
-            def clip_marker_axis(start, finish):
-                return clip_to_plan_polygon(start, finish, edges, rect=plan_rect)
-
             for marker in sheet_markers:
                 sta = min(b, max(a, marker.sta))
                 (x, y), (tx, ty) = position_and_tangent_at(sta - station_origin, fl_points, fl_distances)
                 xy = transform((x, y))
-                if clip_marker_axis(xy, xy) is None:
+                if clip_to_plan_polygon(xy, xy, edges, rect=plan_rect) is None:
                     print(f'[정거장] {index}시트 평면 표시 범위 밖: {marker.name} (STA {marker.sta:g}m)', flush=True)
                     continue
                 ahead = transform((x + tx, y + ty))
-                tangent = (ahead[0] - xy[0], ahead[1] - xy[1])
-                draw_station_marker(doc, marker, xy, tangent=tangent, style=marker_style,
-                                    layer='PLAN_STATION_MARKER', clip_axis=clip_marker_axis,
-                                    station_prefix=station_marker_prefix)
+                normal = (xy[1] - ahead[1], ahead[0] - xy[0])
+                draw_station_marker(doc, marker, xy, axis=normal, style=marker_style,
+                                    layer='PLAN_STATION_MARKER', station_prefix=station_marker_prefix)
     return generate(template,plan,output_dir,station_origin=station_origin,
          start_sta=start,end_sta=end,sheet_length=sheet_length,
          horizontal_scale=horizontal_scale,vertical_scale=vertical_scale,

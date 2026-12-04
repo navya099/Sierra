@@ -5,6 +5,7 @@ import math
 
 @dataclass(frozen=True)
 class StationMarkerStyle:
+    # Lower endpoint to circle centre, then circle centre to upper endpoint.
     line_before: float = 71.4
     line_after: float = 226.9
     radius: float = 14.0

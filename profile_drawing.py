@@ -22,7 +22,6 @@ from profile_transform import ProfileTransform, DrawingMode
 from profile_datum import DatumConfig, DatumSegment, plan_datum_segments
 from alignment_band import draw_alignment_band
 from station_marker_drawing import draw_station_marker
-from combined_plan_profile.combined_plan_profile_v1_7_core import clip
 from profile_presets.station_marker_style import station_marker_style_from_preset
 from bridge_girder import GirderSettings, draw_bridge_girders
 from bridge_abutment import draw_profile_abutments
@@ -1019,17 +1018,13 @@ def create_profile_drawing(source_dxf: str | Path, output_dxf: str | Path,
         if marker_prefix is None:
             marker_prefix = (label_settings or LabelSettings()).station_prefix
 
-        def clip_marker_axis(start, finish):
-            return clip(start, finish, (label_left, ylo, data_right, yhi))
-
         for marker in station_markers:
             sta = min(end, max(start, marker.sta))
             x = display_sta(sta)
-            elevation, grade = rendered_plan.at(sta)
+            elevation, _ = rendered_plan.at(sta)
             y = display_el(elevation, datum_at(sta))
-            tangent = (transform.x_units_per_metre, grade / 1000 * transform.y_units_per_metre)
-            draw_station_marker(doc, marker, (x, y), tangent=tangent, style=marker_style,
-                                layer='PROFILE_STATION_MARKER', clip_axis=clip_marker_axis,
+            draw_station_marker(doc, marker, (x, y), axis=(0, 1), style=marker_style,
+                                layer='PROFILE_STATION_MARKER',
                                 station_prefix=marker_prefix)
 
     if target_doc is None:

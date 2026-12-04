@@ -148,7 +148,8 @@ def test_combined_station_markers_follow_sheet_boundaries(tmp_path, project_plan
                 direction = (end - start).normalize()
                 side = Vec2(-direction.y, direction.x)
                 assert circle.dxf.radius == pytest.approx(dimensions['radius'])
-                assert is_point_on_line_2d(point, start, end, ray=False, abs_tol=1e-7)
+                assert tuple(point) == pytest.approx(tuple(start + direction * dimensions['line_before']))
+                assert start.distance(end) == pytest.approx(dimensions['line_before'] + dimensions['line_after'])
                 assert direction.y > 0
                 assert fill.dxf.color == 1 and fill.dxf.solid_fill
                 boundary, = fill.paths
@@ -163,11 +164,11 @@ def test_combined_station_markers_follow_sheet_boundaries(tmp_path, project_plan
                     shift = Vec2(label.get_placement()[1]) - point
                     assert shift.dot(direction) == pytest.approx(dimensions['text_offset'])
                     assert shift.dot(side) == pytest.approx(offset)
-                assert any(is_point_on_line_2d(point, a, b, ray=False, abs_tol=1e-7)
-                           and abs(direction.dot((b - a).normalize())) < 1e-7 for a, b in segments)
-            if layer == 'PLAN_STATION_MARKER' and labels[0][0] == '시점정거장':
-                assert Vec2(lines[1].dxf.start).distance(lines[1].dxf.end) == pytest.approx(
-                    dimensions['line_before'] + dimensions['line_after']
-                )
-                if project_plan:
-                    assert texts[2].dxf.rotation != pytest.approx(90)
+                touches = [(a, b) for a, b in segments if is_point_on_line_2d(start, a, b, ray=False, abs_tol=1e-7)]
+                assert touches
+                if layer == 'PLAN_STATION_MARKER':
+                    assert any(abs(direction.dot((b - a).normalize())) < 1e-7 for a, b in touches)
+                else:
+                    assert direction.angle_deg == pytest.approx(90)
+            if project_plan and layer == 'PLAN_STATION_MARKER' and labels[0][0] == '시점정거장':
+                assert texts[2].dxf.rotation != pytest.approx(90)
