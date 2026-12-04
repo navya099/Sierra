@@ -21,8 +21,6 @@ import ezdxf
 
 from dxf_watcher import DXFWatcher, atomic_csv_write
 from profile_scale import ProfileScale
-from profile_drawing import DrawingOptions, create_profile_drawing, options_with_preset
-from final_plan_vip import create_final_plan
 from sierra_project import (DRAWING_DEFAULTS, METADATA_DEFAULTS, PROJECT_FILETYPES,
                             SierraProject, load_project, save_project)
 from vertical_curve import VerticalAlignment
@@ -109,7 +107,6 @@ class AlignmentGUI:
         self.worker: threading.Thread | None = None
         self.watcher: DXFWatcher | None = None
         self.generation = 0
-        self.exporting = False
         self.closed = False
         self._build()
         self._default_structure_settings = self.structure_editor.project_settings()
@@ -126,13 +123,8 @@ class AlignmentGUI:
         file_menu.add_command(label='지반고 TXT 불러오기', command=self.open_txt)
         file_menu.add_command(label='설계 DXF 불러오기', command=self.open_dxf)
         file_menu.add_separator()
-        file_menu.add_command(label='도면 출력 DXF', command=self.export_drawing)
+        file_menu.add_command(label='도면 출력 (DXF)...', command=self.open_drawing_output)
         file_menu.add_command(label='결과 CSV 폴더 열기', command=self.open_folder)
-
-        file_menu.add_command(
-            label='종평면도 생성...',
-            command=self.open_combined_plan_profile
-        )
 
         file_menu.add_separator()
         file_menu.add_command(label='종료', command=self.close)
@@ -285,17 +277,7 @@ class AlignmentGUI:
 
         footer = ttk.Frame(outer)
         footer.pack(fill='x', pady=(6, 0))
-        self.export_button = ttk.Button(footer, text='도면 출력 (DXF)', command=self.export_drawing, state='disabled')
-        self.export_button.pack(side='left', padx=(0, 8))
-
-
-        ttk.Button(
-            footer,
-            text='종평면도 생성...',
-            command=self.open_combined_plan_profile
-        ).pack(side='left', padx=(0, 8))
-
-
+        ttk.Button(footer, text='도면 출력 (DXF)', command=self.open_drawing_output).pack(side='left', padx=(0, 8))
         ttk.Button(footer, text='결과 CSV 열기', command=self.open_folder).pack(side='left')
         ttk.Button(footer, text='종료', command=self.close).pack(side='right')
         ttk.Button(footer, text='매뉴얼', command=self.show_manual).pack(side='right', padx=8)
@@ -639,12 +621,10 @@ class AlignmentGUI:
         try:
             while True:
                 generation, kind, data = self.events.get_nowait()
-                if generation != self.generation and kind not in ('export_ok', 'export_error'):
+                if generation != self.generation:
                     continue
                 if kind == 'update':
                     self._show_results(*data)
-                elif kind == 'export_summary':
-                    self._export_summary(data)
                 elif kind == 'error':
                     self.status_var.set('분석 대기 / 오류')
                     self._log(f'분석 대기/오류: {data}')
@@ -660,7 +640,6 @@ class AlignmentGUI:
         self.last_stations = []
         self.vc_alignment = None
         self.vc_tree.delete(*self.vc_tree.get_children())
-        self.export_button.configure(state='disabled')
         self.range_var.set('—')
         self.vip_count_var.set('—')
         self.max_grade_var.set('—')
@@ -669,8 +648,6 @@ class AlignmentGUI:
         self._clear_results()
         self.last_vips = vips
         self.last_stations = stations
-        if not self.exporting:
-            self.export_button.configure(state='normal')
         def fmt(v):
             return '—' if v is None else f'{v:+.3f}'
         for p in vips:
@@ -897,317 +874,6 @@ class AlignmentGUI:
         except Exception as exc:
             messagebox.showerror('폴더 열기 실패', str(exc))
 
-    def _print_options(self):
-        """Modal print-options dialog. None means cancelled."""
-        win = tk.Toplevel(self.root)
-        win.title('도면 출력 옵션')
-        win.resizable(False, False)
-        win.transient(self.root)
-        win.grab_set()
-        frame = ttk.Frame(win, padding=18)
-        frame.pack(fill='both', expand=True)
-        vertical_var = tk.StringVar(value='400')
-        horizontal_var = tk.StringVar(value='1000')
-        mode_var = tk.StringVar(value='report')  # preserve legacy GUI default
-        exaggeration_var = tk.BooleanVar(value=True)
-        presets = {
-            '실시설계 H1000 / V400': (1000, 400),
-            '기본계획·예타 H5000 / V1000': (5000, 1000),
-            '국가철도망 H25000 / V5000': (25000, 5000),
-            '사용자 지정': None,
-        }
-        preset_var = tk.StringVar(value='실시설계 H1000 / V400')
-        custom_preset_var = tk.StringVar(value='')
-        def apply_preset(event=None):
-            selected = presets[preset_var.get()]
-            if selected is not None:
-                custom_preset_var.set('')
-            if selected is not None:
-                horizontal_var.set(str(selected[0]))
-                vertical_var.set(str(selected[1]))
-        def mark_custom(*_):
-            pair = (horizontal_var.get().strip(), vertical_var.get().strip())
-            if pair not in {('1000','400'), ('5000','1000'), ('25000','5000')}:
-                preset_var.set('사용자 지정')
-        horizontal_var.trace_add('write', mark_custom)
-        vertical_var.trace_add('write', mark_custom)
-        split_var = tk.BooleanVar(value=False)
-        split_length_var = tk.StringVar(value='700')
-        datum_var = tk.BooleanVar(value=True)
-        alignment_var = tk.StringVar(value=self.project_drawing_vars['plan'].get())
-        profile_var = tk.BooleanVar(value=True)
-        plan_var = tk.BooleanVar(value=bool(alignment_var.get()))
-        ttk.Label(frame, text='도면 모드').grid(row=0, column=0, sticky='w', pady=5)
-        ttk.Radiobutton(frame, text='생성 도면 (CAD, X=1:1)', variable=mode_var, value='cad').grid(row=0, column=1, sticky='w')
-        ttk.Radiobutton(frame, text='출력 도면 (보고서, H축척 적용)', variable=mode_var, value='report').grid(row=0, column=2, columnspan=2, sticky='w')
-        ttk.Label(frame, text='축척 프리셋').grid(row=1, column=0, sticky='w', pady=5)
-        preset_box = ttk.Combobox(frame, textvariable=preset_var, values=list(presets), state='readonly', width=28)
-        preset_box.grid(row=1, column=1, columnspan=2, sticky='w')
-        preset_box.bind('<<ComboboxSelected>>', apply_preset)
-        def browse_custom_preset():
-            selected = filedialog.askopenfilename(parent=win, title='사용자 정의 JSON 프리셋 선택',
-                filetypes=[('JSON 프리셋', '*.json'), ('모든 파일', '*.*')])
-            if not selected:
-                return
-            try:
-                from profile_presets.loader import load_preset_file
-                preset = load_preset_file(selected)
-            except (OSError, ValueError, TypeError) as exc:
-                messagebox.showerror('커스텀 프리셋 오류', str(exc), parent=win)
-                return
-            custom_preset_var.set(selected)
-            mode_var.set(preset['mode'])
-            horizontal_var.set(str(preset['horizontal_scale']))
-            vertical_var.set(str(preset['vertical_scale']))
-            preset_var.set('사용자 지정')
-        ttk.Button(frame, text='커스텀 JSON 불러오기', command=browse_custom_preset).grid(
-            row=1, column=3, sticky='w', padx=(8, 0))
-        ttk.Label(frame, textvariable=custom_preset_var, foreground='gray', wraplength=440).grid(
-            row=13, column=0, columnspan=4, sticky='w', pady=(4, 0))
-        ttk.Label(frame, text='수평 축척 (1:H)').grid(row=2, column=0, sticky='w', pady=5)
-        ttk.Entry(frame, textvariable=horizontal_var, width=17).grid(row=2, column=1, sticky='w')
-        ttk.Checkbutton(frame, text='수직 과장 적용 (H/V)', variable=exaggeration_var).grid(row=3, column=0, columnspan=3, sticky='w', pady=5)
-        ttk.Label(frame, text='종단 축척 (1:V)').grid(row=4, column=0, sticky='w', padx=(0, 14), pady=8)
-        entry = ttk.Entry(frame, textvariable=vertical_var, width=17)
-        entry.grid(row=4, column=1, sticky='ew', pady=8)
-        ttk.Label(frame, text='종단 분할 옵션').grid(row=5, column=0, sticky='w', padx=(0, 14), pady=8)
-        ttk.Checkbutton(frame, text='독립 DXF 분할', variable=split_var).grid(row=5, column=1, sticky='w', pady=8)
-        ttk.Label(frame, text='분할 길이 (m)').grid(row=5, column=2, sticky='w', padx=(12,4))
-        ttk.Entry(frame, textvariable=split_length_var, width=9).grid(row=5, column=3, sticky='w')
-        ttk.Checkbutton(frame, text='Datum 표고 자동 적용 (종단 절단)', variable=datum_var).grid(row=6, column=0, columnspan=2, sticky='w', pady=(5, 3))
-        ttk.Label(frame, text='해제 시: 기준 표고 고정 · 상한선 없음 · 종단 절단 없음', foreground='gray').grid(row=7, column=0, columnspan=2, sticky='w', pady=(0, 10))
-        ttk.Checkbutton(frame, text='종평면도 출력 (final_result.dxf)', variable=profile_var).grid(row=8, column=0, columnspan=2, sticky='w')
-        ttk.Checkbutton(frame, text='최종 평면도 출력 (final_plan_result.dxf)', variable=plan_var).grid(row=9, column=0, columnspan=2, sticky='w')
-        buttons = ttk.Frame(frame)
-        ttk.Label(frame, text='평면선형 DXF (원본)').grid(row=10, column=0, sticky='w', pady=6)
-        ttk.Entry(frame, textvariable=alignment_var, width=42).grid(row=10, column=1, sticky='ew', pady=6)
-        def browse_alignment():
-            selected = filedialog.askopenfilename(parent=win, title='평면선형 DXF 선택',
-                filetypes=[('DXF 도면', '*.dxf')])
-            if selected:
-                alignment_var.set(selected)
-                plan_var.set(True)
-        ttk.Button(frame, text='평면선형 DXF 찾아보기', command=browse_alignment).grid(row=11, column=0, columnspan=2, sticky='w', pady=(0,8))
-        buttons.grid(row=12, column=0, columnspan=2, sticky='e')
-        result = {'value': None}
-        def accept():
-            try:
-                v = float(vertical_var.get().strip())
-                h = float(horizontal_var.get().strip())
-                if not all(math.isfinite(x) and x > 0 for x in (h, v)):
-                    raise ValueError
-            except ValueError:
-                messagebox.showerror('축척 입력 오류', 'H/V 축척은 모두 0보다 큰 유한한 숫자여야 합니다.', parent=win)
-                return
-            if not profile_var.get() and not plan_var.get():
-                messagebox.showerror('출력 옵션', '최소 한 종류의 출력을 선택하세요.', parent=win)
-                return
-            plan_path = alignment_var.get().strip()
-            if plan_var.get() and (not plan_path or not Path(plan_path).is_file()):
-                messagebox.showerror('평면선형 DXF', '최종 평면도 출력에는 유효한 평면선형 DXF가 필요합니다.', parent=win)
-                return
-            split_length = None
-            if split_var.get() and profile_var.get():
-                try:
-                    split_length = float(split_length_var.get())
-                    if not math.isfinite(split_length) or split_length <= 0:
-                        raise ValueError
-                except ValueError:
-                    messagebox.showerror('분할 길이', '0보다 큰 분할 길이(m)를 입력하세요.', parent=win)
-                    return
-            if custom_preset_var.get():
-                try:
-                    from profile_presets.loader import load_preset_file
-                    load_preset_file(custom_preset_var.get(), expected_mode=mode_var.get(),
-                                     expected_scales=(h, v))
-                except (OSError, ValueError, TypeError) as exc:
-                    messagebox.showerror('커스텀 프리셋 오류', str(exc), parent=win)
-                    return
-            self.project_drawing_vars['plan'].set(plan_path)
-            result['value'] = (DrawingOptions(horizontal_scale=h, vertical_scale=v,
-                drawing_mode=mode_var.get(), vertical_exaggeration_enabled=exaggeration_var.get(),
-                station_interval=(20 if h <= 1000 else 100 if h <= 5000 else 500),
-                major_interval=(200 if h <= 1000 else 1000 if h <= 5000 else 5000),
-                band_interval=(20 if h <= 1000 else 100 if h <= 5000 else 500),
-                alignment_station_interval=(200 if h <= 1000 else 1000 if h <= 5000 else 5000),
-                auto_datum=datum_var.get(),
-                horizontal_alignment_dxf=plan_path or None,
-                custom_preset_path=custom_preset_var.get() or None), profile_var.get(), plan_var.get(), split_length)
-            win.destroy()
-        ttk.Button(buttons, text='확인', command=accept, width=10).pack(side='left', padx=(0, 7))
-        ttk.Button(buttons, text='취소', command=win.destroy, width=10).pack(side='left')
-        win.protocol('WM_DELETE_WINDOW', win.destroy)
-        win.bind('<Return>', lambda event: accept())
-        win.bind('<Escape>', lambda event: win.destroy())
-        win.update_idletasks()
-        win.geometry(f'+{self.root.winfo_rootx()+80}+{self.root.winfo_rooty()+80}')
-        entry.focus_set()
-        self.root.wait_window(win)
-        return result['value']
-
-    def export_drawing(self):
-        """Export selected drawing(s) independently, preserving both input DXFs."""
-        if self.exporting:
-            return
-        if self.dxf_path is None or not self.last_vips or not self.last_stations:
-            messagebox.showwarning('도면 출력', '먼저 DXF를 불러와 종단 분석을 완료하세요.')
-            return
-        choice = self._print_options()
-        if choice is None:
-            return
-        drawing_options, export_profile, export_plan, split_length = choice
-        source = self.dxf_path.resolve()
-        plan_source = Path(drawing_options.horizontal_alignment_dxf).resolve() if drawing_options.horizontal_alignment_dxf else None
-        if export_plan and plan_source == source:
-            messagebox.showerror('도면 출력', '평면선형 원본과 종단 설계 DXF는 별도 파일이어야 합니다.')
-            return
-        directory = filedialog.askdirectory(title='DXF 출력 폴더 선택', initialdir=str(source.parent))
-        if not directory:
-            return
-        folder = Path(directory).resolve()
-        targets = []
-        if export_profile:
-            if split_length is None:
-                targets.append(folder / 'final_result.dxf')
-            else:
-                from profile_split import sheet_ranges
-                from profile_calculator import read_ground_points
-                ground = read_ground_points(source)
-                start = max(ground[0][0], self.last_vips[0].sta)
-                end = min(ground[-1][0], self.last_vips[-1].sta)
-                try:
-                    ranges = sheet_ranges(start, end, split_length)
-                except ValueError as exc:
-                    messagebox.showerror('분할 범위', str(exc))
-                    return
-                targets.extend(folder / f'종단면도({i}).dxf' for i in range(1, len(ranges)+1))
-        if export_plan:
-            targets.append(folder / 'final_plan_result.dxf')
-        if any(t.resolve() == source or (plan_source and t.resolve() == plan_source) for t in targets):
-            messagebox.showerror('도면 출력', '출력 파일이 입력 원본과 충돌합니다. 다른 폴더를 선택하세요.')
-            return
-        existing = [str(t) for t in targets if t.exists()]
-        if existing and not messagebox.askyesno('출력 파일 덮어쓰기',
-                '다음 결과 파일을 덮어쓰시겠습니까?\n' + '\n'.join(existing) +
-                '\n\nCAD에서 파일을 닫은 뒤 진행하세요.'):
-            return
-        if export_profile and not self._commit_vc_edit():
-            messagebox.showerror('종곡선 출력 설정 오류', self.vc_edit_status.get())
-            return
-        vc_lengths_by_index = {}
-        try:
-            if export_profile and self.vc_lengths:
-                curves = self._make_vc_alignment(self.vc_lengths).curves
-                vc_lengths_by_index = {c.vip_index: c.length for c in curves}
-        except ValueError as exc:
-            messagebox.showerror('종곡선 출력 설정 오류', str(exc))
-            return
-        self.exporting = True
-        self.export_button.configure(state='disabled')
-        self.status_var.set('도면 출력 중')
-        self._log('DXF 출력 시작: ' + ', '.join(str(t) for t in targets))
-        generation = self.generation
-        vips = tuple(self.last_vips)
-        try:
-            girder_settings = self.structure_editor.girder_settings() if export_profile else None
-            pier_settings = self.structure_editor.pier_settings() if export_profile else None
-            structures = tuple(self.structure_editor.segments) if (export_profile or export_plan) else ()
-            bridge_layer_colors = self.structure_editor.bridge_layer_colors() if export_profile else None
-            label_settings = self.structure_editor.label_settings() if (export_profile or export_plan) else None
-            plan_label_settings = self.structure_editor.plan_label_settings() if export_plan else None
-            tunnel_settings = self.structure_editor.tunnel_settings() if (export_profile or export_plan) else None
-            plan_bridge_span = self.structure_editor.girder_settings().girder_length if export_plan else 30.0
-            plan_bridge_section = self.structure_editor.bridge_plan_section() if export_plan else None
-            plan_bridge_pier = self.structure_editor.plan_pier_settings() if export_plan else None
-            plan_bridge_abutment = self.structure_editor.bridge_abutment_plan_path() if export_plan else None
-        except (ValueError, TypeError) as exc:
-            self.exporting = False
-            self.export_button.configure(state='normal')
-            messagebox.showerror('거더 출력 설정 오류', str(exc))
-            return
-
-        def work():
-            successes, failures = [], []
-
-            if export_profile:
-                try:
-                    # S3-D5.1: GUI에서 선택한 모드/축척에 맞는 프리셋 로드
-                    profile_options = options_with_preset(drawing_options)
-
-                    print("[S3-D5.1] mode:", profile_options.drawing_mode)
-                    print("[S3-D5.1] H:", profile_options.horizontal_scale)
-                    print("[S3-D5.1] V:", profile_options.vertical_scale)
-                    print("[S3-D5.1] preset:", profile_options.layout_preset)
-
-                    if profile_options.layout_preset:
-                        active_preset = profile_options.layout_preset
-                        print("[S3-D6] schema_version:", active_preset["schema_version"])
-                        print("[S3-D6] preset_file:",
-                              drawing_options.custom_preset_path or
-                              f"{active_preset['mode']}/h{int(active_preset['horizontal_scale'])}_v{int(active_preset['vertical_scale'])}.json")
-                        if active_preset["schema_version"] == 1:
-                            print("[S3-D5.1] expansion:",
-                                  active_preset["layout"].get("expansion"))
-
-                    if split_length is None:
-                        result = create_profile_drawing(
-                            source,
-                            folder / "final_result.dxf",
-                            profile_options,
-                            vertical_curve_lengths=vc_lengths_by_index,
-                            structures=structures,
-                            girder_settings=girder_settings,
-                            pier_settings=pier_settings,
-                            bridge_layer_colors=bridge_layer_colors,
-                            label_settings=label_settings,
-                            tunnel_settings=tunnel_settings
-                        )
-                        successes.append(
-                            ("종평면도", str(result["output"]), len(vips))
-                        )
-
-                    else:
-                        from profile_split import export_split_profiles
-
-                        results = export_split_profiles(
-                            source,
-                            folder,
-                            split_length,
-                            profile_options,
-                            vc_lengths_by_index,
-                            structures,
-                            girder_settings,
-                            pier_settings,
-                            bridge_layer_colors,
-                            label_settings,
-                            tunnel_settings
-                        )
-                        successes.append(
-                            (f"종평면도 {len(results)}장 분할", str(folder), len(vips))
-                        )
-
-                except Exception as exc:
-                    failures.append(("종평면도", str(exc)))
-
-            self.events.put((generation, 'export_summary', (successes, failures)))
-        threading.Thread(target=work, daemon=True).start()
-
-    def _export_summary(self, summary):
-        successes, failures = summary
-        self.exporting = False
-        if self.last_vips:
-            self.export_button.configure(state='normal')
-        lines = [f'{name}: 저장 완료 (VIP {count}개)\n{path}' for name, path, count in successes]
-        lines += [f'{name}: 실패 - {reason}' for name, reason in failures]
-        for line in lines:
-            self._log(line)
-        self.status_var.set('도면 출력 완료' if not failures else '도면 출력 일부 실패' if successes else '도면 출력 실패')
-        message = '\n\n'.join(lines)
-        if failures:
-            messagebox.showwarning('도면 출력 결과', message)
-        else:
-            messagebox.showinfo('도면 출력 완료', message)
-
     def show_manual(self):
         win = tk.Toplevel(self.root)
         win.title('사용자 매뉴얼')
@@ -1222,7 +888,7 @@ class AlignmentGUI:
             '모든 설계 좌표는 1:1 (X=측점 m, Y=표고 m)입니다.\n'
             '계획 종단 폴리라인의 호(bulge)는 지원하지 않습니다.\n\n'
             '3. 자동 계산\nCAD에서 DXF를 저장하면 VIP와 증분측점별 표고차를 계산하고 CSV를 갱신합니다.\n\n'
-            '4. 도면 출력\n분석 완료 후 도면 출력 (DXF)을 눌러 최종 종단면도를 생성합니다.\n'
+            '4. 도면 출력\n도면 출력 (DXF)에서 독립 도면 또는 종평면도를 선택하고 축척 프리셋을 지정하세요.\n'
             '지반선, 계획선, 20m/200m 그리드, VIP 표기, 구배·거리, 하단 밴드를 포함합니다.\n'
             '종곡선 설계 탭에서 내부 VIP의 L(m) 셀을 더블클릭해 길이를 편집할 수 있습니다.\n'
             '입력한 종곡선은 종단면도와 종평면도 DXF에 자동 적용됩니다. VIP 목록 CSV는 해당 탭에서 저장하세요.\n'
@@ -1239,12 +905,17 @@ class AlignmentGUI:
         self.root.destroy()
 
 
-    def open_combined_plan_profile(self):
-        from combined_plan_profile.gui import open_combined_plan_profile_gui
+    def open_drawing_output(self, *, combined=False):
+        from combined_plan_profile.gui import DrawingOutputWindow
+
         if self._combined_window is None or not self._combined_window.winfo_exists():
-            self._combined_window = open_combined_plan_profile_gui(self.root, self)
-        else:
-            self._combined_window.lift()
+            self._combined_window = DrawingOutputWindow(self.root, self)
+        self._combined_window.select_output(combined=combined)
+        self._combined_window.lift()
+
+    def open_combined_plan_profile(self):
+        self.open_drawing_output(combined=True)
+
 
 def main():
     root = RootClass()

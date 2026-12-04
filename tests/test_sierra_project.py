@@ -43,6 +43,20 @@ def test_project_round_trip_and_move(project, tmp_path):
     assert result.metadata == design.metadata and result.curve_lengths == design.curve_lengths
 
 
+def test_project_saved_before_unified_output_uses_default_report_settings(project):
+    design, path = project
+    save_project(design, path)
+    data = json.loads(path.read_text(encoding='utf-8'))
+    del data['drawing']['standalone_mode']
+    del data['drawing']['report_preset']
+    path.write_text(json.dumps(data), encoding='utf-8')
+
+    restored = load_project(path)
+    assert restored.drawing['standalone_mode'] == 'report'
+    assert restored.drawing['report_preset'] == ''
+    assert restored.drawing['horizontal_scale'] == '5000'
+
+
 def test_project_save_preserves_input_and_previous_file_when_replace_fails(project, monkeypatch):
     design, path = project
     design.profile.write_bytes(b'original DXF')

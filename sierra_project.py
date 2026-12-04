@@ -18,10 +18,12 @@ METADATA_DEFAULTS = {
 DRAWING_PATH_FIELDS = (
     'plan', 'output_dir', 'template', 'titleblock_config', 'structures_csv',
     'structure_settings_json', 'structure_label_preset',
+    'report_preset',
 )
 DRAWING_DEFAULTS = dict.fromkeys(DRAWING_PATH_FIELDS, '') | {
     'sheet_length': '700', 'horizontal_scale': '1000', 'vertical_scale': '400',
     'station_origin': '0', 'start_sta': '', 'end_sta': '',
+    'standalone_mode': 'report',
 }
 STRUCTURE_PATH_FIELDS = (
     'plan_section_path', 'plan_abutment_path', 'portal_custom_path',
