@@ -24,7 +24,7 @@ import ezdxf
 from .structure_inputs_b8 import load_structures, load_drawing_settings
 from .plan_structure_renderer_b9 import build_structure_cache, render_structure_sheet
 from .vertical_curve_inputs_b10 import load_vertical_curve_csv
-from .vertical_curve_inputs_b11 import load_simple_vertical_curves
+from .vertical_curve_inputs_b11 import load_simple_vertical_curves, resolve_vertical_curve_station_lengths
 from datetime import datetime
 from time import perf_counter
 # G1-2D-5-LOG1 filter
@@ -73,7 +73,7 @@ class SierraLogFilter:
 
 
 def _prepare_plan_context(plan, structures, structure_settings_json, station_origin, *,
-                          label_style=None, horizontal_scale=1000.):
+                          label_style=None, horizontal_scale=1000., plan_structure_settings=None):
     t0=perf_counter()
     source_doc=ezdxf.readfile(str(plan))
     from plan_geometry import read_fl
@@ -84,7 +84,8 @@ def _prepare_plan_context(plan, structures, structure_settings_json, station_ori
     print(f"[성능] PLAN 원본 읽기+FL: {perf_counter()-t0:.2f}초",flush=True)
     plan_structure_cache = build_structure_cache(
         structures, fl_points, fl_distances, station_origin, structure_settings_json,
-        label_style=label_style, horizontal_scale=horizontal_scale, drawing_mode=DrawingMode.CAD
+        label_style=label_style, horizontal_scale=horizontal_scale, drawing_mode=DrawingMode.CAD,
+        settings=plan_structure_settings,
     ) if structures else None
     # Project source station annotations only once; reuse across all sheets.
     t0=perf_counter()
@@ -112,11 +113,12 @@ def _prepare_plan_context(plan, structures, structure_settings_json, station_ori
 
 def _prepare_vertical_curves(
     vip, vertical_curve_csv, vertical_curve_sta_json,
-    vertical_curve_index_json, vertical_curve_simple_csv
+    vertical_curve_index_json, vertical_curve_simple_csv, vertical_curve_station_lengths=None,
 ):
     vc_lengths = {}
     vc_sources = [("GUI CSV", vertical_curve_csv), ("측점 JSON", vertical_curve_sta_json),
-                  ("인덱스 JSON", vertical_curve_index_json), ("간편 CSV", vertical_curve_simple_csv)]
+                  ("인덱스 JSON", vertical_curve_index_json), ("간편 CSV", vertical_curve_simple_csv),
+                  ("GUI 종곡선", vertical_curve_station_lengths or None)]
     selected = [(label, path) for label, path in vc_sources if path is not None]
     if len(selected) > 1:
         raise ValueError("종곡선 입력 옵션은 한 번에 하나만 지정하세요: " + ", ".join(label for label,_ in selected))
@@ -125,8 +127,11 @@ def _prepare_vertical_curves(
         print(f"[B.10 종곡선] {len(vc_alignment.curves)}개 로드: " + ", ".join(f"VIP {c.vip_index} STA {c.vip_sta:.3f}, L={c.length:g}m, PVC={c.pvc_sta:.3f}, PVT={c.pvt_sta:.3f}" for c in vc_alignment.curves), flush=True)
     elif selected:
         label, path = selected[0]
-        mode = {"측점 JSON": "station-json", "인덱스 JSON": "index-json", "간편 CSV": "simple-csv"}[label]
-        vc_lengths, vc_alignment = load_simple_vertical_curves(path, vip, mode)
+        if vertical_curve_station_lengths:
+            vc_lengths, vc_alignment = resolve_vertical_curve_station_lengths(vertical_curve_station_lengths, vip)
+        else:
+            mode = {"측점 JSON": "station-json", "인덱스 JSON": "index-json", "간편 CSV": "simple-csv"}[label]
+            vc_lengths, vc_alignment = load_simple_vertical_curves(path, vip, mode)
         print(f"[B.11 종곡선 {label}] {len(vc_alignment.curves)}개 로드: " + ", ".join(
             f"VIP {c.vip_index} STA {c.vip_sta:.3f}, L={c.length:g}m, PVC={c.pvc_sta:.3f}, PVT={c.pvt_sta:.3f}"
             for c in vc_alignment.curves), flush=True)
@@ -141,10 +146,22 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
           vertical_curve_sta_json=None,vertical_curve_index_json=None,vertical_curve_simple_csv=None,
           structure_label_preset=None,
           audit_mode='file',
-          audit_debug=False):
+          audit_debug=False, *, structures=None, profile_structure_settings=None,
+          plan_structure_settings=None, vertical_curve_station_lengths=None):
+    """Build combined sheets from CLI files or in-memory design inputs."""
     titleblock_config=load_titleblock_config(titleblock_config_path)
-    structures=load_structures(structures_csv) if structures_csv else None
-    structure_kwargs=load_drawing_settings(structure_settings_json) if structures else {}
+    if structures_csv is not None:
+        if structures is not None:
+            raise ValueError('구조물 목록은 CSV 또는 메모리 중 하나만 지정하세요.')
+        structures = load_structures(structures_csv)
+    if structures is not None:
+        structures = tuple(structures)
+    if structure_settings_json is not None and (profile_structure_settings is not None or plan_structure_settings is not None):
+        raise ValueError('구조물 설정은 JSON 또는 메모리 중 하나만 지정하세요.')
+    structure_kwargs = {}
+    if structures:
+        structure_kwargs = (load_drawing_settings(structure_settings_json) if profile_structure_settings is None
+                            else dict(profile_structure_settings))
     # G1-2D-3: import ONLY the S3-D9 structure annotation style.
     # Never replace combined-sheet origins, band heights, datum or plot limits.
     # REG2-2-C: Load CAD preset and plan annotation style independently of structures.
@@ -196,6 +213,7 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
         vertical_curve_sta_json,
         vertical_curve_index_json,
         vertical_curve_simple_csv,
+        vertical_curve_station_lengths,
     )
     lo=max(ground[0][0],vip[0].sta)
     hi=min(ground[-1][0],vip[-1].sta)
@@ -255,7 +273,8 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
     source_doc, fl_points, fl_distances, fl_global_width, plan_structure_cache, station_cache = (
         _prepare_plan_context(
             plan, structures, structure_settings_json, station_origin,
-            label_style=plan_label_style, horizontal_scale=horizontal_scale
+            label_style=plan_label_style, horizontal_scale=horizontal_scale,
+            plan_structure_settings=plan_structure_settings,
         )
     )
     if end_sta is None:

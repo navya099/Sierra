@@ -53,7 +53,6 @@ def load_simple_vertical_curves(path, vips, mode):
     """mode: 'station-json', 'index-json', or 'simple-csv'."""
     points = [(float(p.sta), float(p.elevation)) for p in vips]
     path = Path(path)
-    lengths = {}
     if mode in ('station-json', 'index-json'):
         with path.open('r', encoding='utf-8-sig') as stream:
             data = json.load(stream, object_pairs_hook=_reject_duplicate_json_keys)
@@ -73,8 +72,20 @@ def load_simple_vertical_curves(path, vips, mode):
             rows = [(row[field], row['L'], f'{path.name} {n}행') for n,row in enumerate(reader,2)]
     else:
         raise ValueError(f'지원하지 않는 종곡선 입력 모드: {mode}')
+    return _resolve_rows(rows, points, mode)
+
+
+def resolve_vertical_curve_station_lengths(lengths, vips):
+    """Apply the same station and geometry checks to in-memory GUI curves."""
+    points = [(float(p.sta), float(p.elevation)) for p in vips]
+    rows = [(sta, length, f'종곡선 측점 {sta!r}') for sta, length in lengths.items()]
+    return _resolve_rows(rows, points, 'station-json')
+
+
+def _resolve_rows(rows, points, mode):
     if not rows:
         raise ValueError('종곡선 입력에 적용할 항목이 없습니다')
+    lengths = {}
     for raw, raw_length, context in rows:
         idx = (_resolve_station(raw,points,context) if mode=='station-json'
                else _resolve_index(raw,points,context))

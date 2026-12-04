@@ -1,4 +1,5 @@
 """B.9 trial: reuse standalone plan structure engines; transform and clip to B.7 matchlines."""
+from dataclasses import dataclass, replace
 import json
 import math
 from pathlib import Path
@@ -31,48 +32,84 @@ def _position(s, points, distances):
     return ((a[0]+(b[0]-a[0])*t,a[1]+(b[1]-a[1])*t),((b[0]-a[0])/d,(b[1]-a[1])/d))
 
 
-def build_structure_cache(structures,points,distances,station_origin,settings_path,*,label_style=None,horizontal_scale=1000.,drawing_mode=DrawingMode.REPORT):
+@dataclass(frozen=True)
+class PlanStructureSettings:
+    bridge_nominal_span: float
+    bridge_section: BridgePlanSection
+    pier: PlanPierSettings
+    abutment_template: str | Path | None
+    tunnel: TunnelSettings | None
+    plan_label: PlanLabelSettings | None
+    label: LabelSettings
+
+
+def _load_plan_settings(settings_path, has_tunnels):
+    cfg = json.loads(Path(settings_path).read_text(encoding='utf-8')) if settings_path else {}
+    plan = cfg.get('plan', {})
+    if not isinstance(plan, dict):
+        raise ValueError('plan 설정은 JSON 객체여야 합니다')
+    tunnel = None
+    if has_tunnels:
+        values = cfg.get('tunnel', {}).copy()
+        if 'section_dxf' in values:
+            values['section'] = load_tunnel_section(values.pop('section_dxf'))
+        tunnel = TunnelSettings(**values, portal=PortalSettings(**cfg.get('portal', {})))
+    return PlanStructureSettings(
+        bridge_nominal_span=float(plan.get('bridge_nominal_span', 30.)),
+        bridge_section=BridgePlanSection(**plan.get('bridge_section', {})),
+        pier=PlanPierSettings(**plan.get('pier', {})),
+        abutment_template=plan.get('bridge_abutment_plan_dxf'),
+        tunnel=tunnel,
+        plan_label=PlanLabelSettings(**plan.get('label', {})) if plan.get('labels_enabled', True) else None,
+        label=LabelSettings(**cfg.get('label', {})),
+    )
+
+
+def build_structure_cache(structures, points, distances, station_origin, settings_path=None, *,
+                          label_style=None, horizontal_scale=1000., drawing_mode=DrawingMode.REPORT,
+                          settings: PlanStructureSettings | None = None):
     """Generate source XY entities only once, independent of number of sheets."""
     drawing_mode = DrawingMode(drawing_mode)
-    cfg=json.loads(Path(settings_path).read_text(encoding='utf-8')) if settings_path else {}
-    plan=cfg.get('plan',{})
-    if not isinstance(plan,dict): raise ValueError('plan 설정은 JSON 객체여야 합니다')
-    doc=ezdxf.new('R2013');msp=doc.modelspace()
-    span=float(plan.get('bridge_nominal_span',30.))
-    section=BridgePlanSection(**plan.get('bridge_section',{}))
-    pier=PlanPierSettings(**plan.get('pier',{}))
-    kw=dict(points=points,distances=distances,position_at=_position,station_origin=station_origin)
-    draw_bridge_plan(msp,structures,nominal_span=span,section=section,**kw)
-    draw_plan_piers(msp,structures,nominal_span=span,settings=pier,**kw)
-    bridges=[s for s in structures if s.kind=='BRIDGE']
-    if bridges and plan.get('bridge_abutment_plan_dxf'):
-        draw_plan_abutments(msp,structures,template_path=plan['bridge_abutment_plan_dxf'],**kw)
-    elif bridges:
-        print('[B.9] 교대 평면 템플릿 경로 미지정: 교대 평면 작도 생략',flush=True)
-    tunnels=[s for s in structures if s.kind=='TUNNEL']
-    if tunnels:
-        tc=cfg.get('tunnel',{}).copy()
-        if 'section_dxf' in tc:tc['section']=load_tunnel_section(tc.pop('section_dxf'))
-        ts=TunnelSettings(**tc);ts.validate()
-        draw_tunnel_plan(msp,structures,section=ts.section,sample_step=ts.sample_step,lining_thickness=ts.lining_thickness,**kw)
-        portal=PortalSettings(**cfg.get('portal',{}))
-        if portal.plan_custom_dxf:
-            draw_custom_plan_portals(msp,structures,portal.plan_custom_dxf,color=portal.color,**kw)
-        else:
-            # Built-in portal may exceed total FL extents; skip only if unsupported.
-            try: draw_plan_portals(msp,structures,portal,sl_width=portal.sl_width,**kw)
-            except ValueError as exc: print(f'[B.9] 기본 갱문 생략: {exc}',flush=True)
-    enabled = plan.get('labels_enabled', True)
+    if settings is not None and settings_path is not None:
+        raise ValueError('평면 구조물 설정은 파일 또는 메모리 중 하나만 지정하세요.')
+    has_bridges = any(s.kind == 'BRIDGE' for s in structures)
+    has_tunnels = any(s.kind == 'TUNNEL' for s in structures)
+    if settings is None:
+        settings = _load_plan_settings(settings_path, has_tunnels)
+    doc = ezdxf.new('R2013')
+    msp = doc.modelspace()
+    kw = dict(points=points, distances=distances, position_at=_position, station_origin=station_origin)
+    draw_bridge_plan(msp, structures, nominal_span=settings.bridge_nominal_span, section=settings.bridge_section, **kw)
+    draw_plan_piers(msp, structures, nominal_span=settings.bridge_nominal_span, settings=settings.pier, **kw)
+    if has_bridges and settings.abutment_template:
+        draw_plan_abutments(msp, structures, template_path=settings.abutment_template, **kw)
+    elif has_bridges:
+        print('[B.9] 교대 평면 템플릿 경로 미지정: 교대 평면 작도 생략', flush=True)
+    tunnel = settings.tunnel
+    if has_tunnels and tunnel is not None:
+        replace(tunnel, portal=None).validate()
+        draw_tunnel_plan(msp, structures, section=tunnel.section, sample_step=tunnel.sample_step,
+                         lining_thickness=tunnel.lining_thickness, **kw)
+        portal = tunnel.portal
+        if portal is not None:
+            if portal.plan_custom_dxf:
+                draw_custom_plan_portals(msp, structures, portal.plan_custom_dxf, color=portal.color, **kw)
+            else:
+                # Built-in portal may exceed the total FL extents.
+                try:
+                    draw_plan_portals(msp, structures, portal, sl_width=portal.sl_width, **kw)
+                except ValueError as exc:
+                    print(f'[B.9] 기본 갱문 생략: {exc}', flush=True)
+    plan_label = settings.plan_label
+    enabled = plan_label is not None
     if isinstance(label_style, dict):
         enabled = enabled and label_style.get('enabled', True)
     if enabled:
-        plan_label = PlanLabelSettings(**plan.get('label',{}))
         if label_style is not None:
             # Source geometry uses metres; render_structure_sheet() scales TEXT height
             # by (1000 / H). Convert desired preset paper-mm height back to metres.
             if not math.isfinite(horizontal_scale) or horizontal_scale <= 0:
                 raise ValueError('평면 주석 축척은 양수여야 합니다.')
-            from dataclasses import replace
             source_height_factor = 1.0 if drawing_mode is DrawingMode.CAD else horizontal_scale / 1000.
             if isinstance(label_style, dict):
                 # FIX3: schema-v2 plan style is a mapping, not ProfileLabelStyle.
@@ -90,7 +127,7 @@ def build_structure_cache(structures,points,distances,station_origin,settings_pa
             print(f'[G1-2D-4 평면 주석] H{horizontal_scale:g}; 출력 문자={paper_height:g}, '
                   f'원본 문자={plan_label.height:g}, 색상={plan_label.color}, '
                   f'이격={plan_label.offset:g}m',flush=True)
-        draw_plan_structure_labels(msp,structures,plan_label,LabelSettings(**cfg.get('label',{})),**kw)
+        draw_plan_structure_labels(msp, structures, plan_label, settings.label, **kw)
     print(f'[B.9] 원본 평면 구조물 객체 {len(msp)}개 생성',flush=True)
     return doc
 

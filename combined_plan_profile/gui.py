@@ -1,14 +1,9 @@
 """Unified Sierra window for independent and combined drawing output."""
 from __future__ import annotations
 
-import json
-from dataclasses import asdict
 import math
 import re
 import queue
-import subprocess
-import sys
-import tempfile
 import threading
 from pathlib import Path
 import tkinter as tk
@@ -19,6 +14,8 @@ import ezdxf
 from profile_presets.loader import list_presets, load_preset, load_preset_file
 from sierra_project import DRAWING_DEFAULTS, METADATA_DEFAULTS
 from standalone_drawing import standalone_jobs
+from .combined_plan_profile_v1_8a import build
+from .plan_structure_renderer_b9 import PlanStructureSettings
 
 
 class DrawingOutputWindow(tk.Toplevel):
@@ -29,17 +26,13 @@ class DrawingOutputWindow(tk.Toplevel):
         self.geometry('960x800')
         self.minsize(800, 690)
         self.events = queue.Queue()
-        self.process = None
         self.running = False
         self._closing = False
         if owner is None:
             self.vars = {key: tk.StringVar(value=value)
                          for key, value in (DRAWING_DEFAULTS | METADATA_DEFAULTS).items()}
-            self.use_structures = tk.BooleanVar(value=False)
-            self.use_structure_settings = tk.BooleanVar(value=False)
         else:
             self.vars = owner.project_drawing_vars | owner.project_metadata_vars
-            self.use_structures, self.use_structure_settings = owner.combined_structure_vars()
         self.vars['profile'] = tk.StringVar(value=str(getattr(owner, 'dxf_path', '') or ''))
         self.export_profile = tk.BooleanVar(value=True)
         self.export_plan = tk.BooleanVar(value=bool(self.vars['plan'].get()))
@@ -97,7 +90,7 @@ class DrawingOutputWindow(tk.Toplevel):
         actions.pack(fill='x', pady=6)
         self.run_button = ttk.Button(actions, text='DXF 출력', command=self._start)
         self.run_button.pack(side='left', padx=(0, 8))
-        self.preview_button = ttk.Button(actions, text='종평면도 명령 미리보기', command=self._preview)
+        self.preview_button = ttk.Button(actions, text='종평면도 입력 미리보기', command=self._preview)
         if self.owner is not None:
             ttk.Button(actions, text='프로젝트 열기', command=lambda: self.owner.open_project(parent=self)).pack(side='left', padx=4)
             ttk.Button(actions, text='프로젝트 저장', command=lambda: self.owner.save_current_project(
@@ -154,8 +147,6 @@ class DrawingOutputWindow(tk.Toplevel):
         self._path_rows(paths, [
             ('template', '도곽 DXF', [('DXF', '*.dxf')]),
             ('titleblock_config', '도곽 설정 JSON', [('JSON', '*.json')]),
-            ('structures_csv', '구조물 CSV', [('CSV', '*.csv')]),
-            ('structure_settings_json', '구조물 설정 JSON', [('JSON', '*.json')]),
         ])
         fields = ttk.Frame(tab)
         fields.pack(fill='x', pady=3)
@@ -165,8 +156,6 @@ class DrawingOutputWindow(tk.Toplevel):
             ('project_name', '사업명'), ('route_name', '노선명'),
             ('left_direction', '좌측 방향'), ('right_direction', '우측 방향'),
         ])
-        ttk.Checkbutton(tab, text='구조물 편집기 목록 사용 (수동 CSV보다 우선)', variable=self.use_structures).pack(anchor='w')
-        ttk.Checkbutton(tab, text='구조물 편집기 상세 설정 사용 (수동 JSON보다 우선)', variable=self.use_structure_settings).pack(anchor='w')
 
     def select_output(self, *, combined=False):
         self.tabs.select(self.combined_tab if combined else self.standalone_tab)
@@ -303,15 +292,13 @@ class DrawingOutputWindow(tk.Toplevel):
         preset, path = self._selected_preset()
         values.update(horizontal_scale=str(preset['horizontal_scale']), vertical_scale=str(preset['vertical_scale']),
                       structure_label_preset=str(Path(path).resolve()) if path else '')
-        for key in ('template', 'titleblock_config', 'structures_csv', 'structure_settings_json', 'structure_label_preset'):
+        for key in ('template', 'titleblock_config', 'structure_label_preset'):
             if values[key]:
                 if not Path(values[key]).is_file():
                     raise ValueError(f'{key}: 선택한 파일이 없습니다.')
                 values[key] = str(Path(values[key]).resolve())
         if not values['template'] and not Path(__file__).with_name('도각.dxf').is_file():
             raise ValueError('종평면도에 사용할 도곽 DXF를 선택하세요.')
-        if values['structure_settings_json'] and not values['structures_csv'] and not self.use_structures.get():
-            raise ValueError('구조물 설정 JSON을 사용하려면 구조물 CSV도 지정하세요.')
         self._sheet_length(values)
         self._validate_stations(values, ('station_origin', 'start_sta', 'end_sta'))
         if values['start_sta'] and values['end_sta'] and float(values['start_sta']) >= float(values['end_sta']):
@@ -322,99 +309,37 @@ class DrawingOutputWindow(tk.Toplevel):
                 or any(path.resolve() == profile for path in folder.glob('종평면도(*).dxf'))):
             raise ValueError('출력 파일이 종단선형 원본과 충돌합니다. 다른 출력 폴더를 선택하세요.')
         vc = self.owner.vertical_curve_lengths_for(values['profile']) if self.owner else {}
-        segments = None
-        if self.use_structures.get():
-            editor = getattr(self.owner, 'structure_editor', None)
-            if editor is None:
-                raise ValueError('구조물 편집기를 찾을 수 없습니다.')
-            segments = list(editor.segments)
-            if not segments:
-                raise ValueError('구조물 자동 적용이 선택되었지만 현재 구조물 목록이 비어 있습니다.')
-            # Auto CSV supersedes the manually selected CSV, but does not change the GUI field.
-            values['structures_csv'] = ''
-        settings = None
-        if self.use_structure_settings.get():
-            editor = getattr(self.owner, 'structure_editor', None)
-            if editor is None:
-                raise ValueError('구조물 상세 설정을 제공할 편집기가 없습니다.')
-            if segments is None and not values['structures_csv']:
-                raise ValueError('구조물 상세 설정 자동 적용에는 구조물 목록 또는 수동 CSV가 필요합니다.')
-            # Validate and snapshot Tk variables on the main GUI thread.
-            girder = editor.girder_settings()
-            pier = editor.pier_settings()
-            label = editor.label_settings()
-            plan_label = editor.plan_label_settings()
-            tunnel = editor.tunnel_settings()
-            if tunnel.portal is None:
-                raise ValueError('현재 엔진의 설정 JSON 로더는 갱문 비활성화를 지원하지 않습니다. 자동 설정을 해제하고 수동 JSON을 사용하거나 갱문을 활성화하세요.')
-            # G1-2C-4: reuse the existing bridge GUI abutment template.
-            # The editor method resolves an empty selection to its built-in DXF.
-            abutment_path = Path(editor.bridge_abutment_plan_path()).resolve()
-            if not abutment_path.is_file():
-                raise ValueError(f'교대 평면 템플릿 DXF 파일이 없습니다: {abutment_path}')
-            # G1-2D-1: capture the validated bridge plan section and pier
-            # dimensions from the existing StructureEditor. asdict() converts
-            # the immutable section tuple data into JSON-compatible lists.
-            plan_section = editor.bridge_plan_section()
-            plan_section.validate()
-            plan_pier = editor.plan_pier_settings()
-            # G1-2D-2: preserve the main GUI's portal options, while making
-            # custom DXF paths independent of the subprocess working directory.
-            portal_config = asdict(tunnel.portal)
-            for portal_key, portal_label in (
-                ('custom_dxf', '종단 갱문'),
-                ('plan_custom_dxf', '평면 갱문'),
-            ):
-                custom_path = str(portal_config.get(portal_key) or '').strip()
-                if custom_path:
-                    resolved = Path(custom_path).resolve()
-                    if not resolved.is_file():
-                        raise ValueError(f'사용자 지정 {portal_label} DXF 파일이 없습니다: {resolved}')
-                    portal_config[portal_key] = str(resolved)
-            settings = {
-                'plan': {
-                    'bridge_abutment_plan_dxf': str(abutment_path),
-                    'bridge_section': asdict(plan_section),
-                    'pier': asdict(plan_pier),
-                    'labels_enabled': plan_label is not None,
-                    'label': asdict(plan_label) if plan_label is not None else {},
-                },
-                'girder': asdict(girder),
-                'pier': asdict(pier),
-                'label': asdict(label),
-                'bridge_layer_colors': editor.bridge_layer_colors(),
-                'tunnel': {
-                    'bottom_offset': tunnel.bottom_offset,
-                    'body_height': tunnel.body_height,
-                    'sample_step': tunnel.sample_step,
-                    'color': tunnel.color,
-                    'lining_thickness': tunnel.lining_thickness,
-                },
-                'portal': portal_config,
-            }
-            if editor.tunnel_section_mode.get() == 'dxf':
-                section_path = editor.tunnel_section_path.get().strip()
-                if not section_path or not Path(section_path).is_file():
-                    raise ValueError('사용자 터널 단면 DXF 경로를 확인하세요.')
-                settings['tunnel']['section_dxf'] = str(Path(section_path).resolve())
-            values['structure_settings_json'] = ''
-        return values, vc, segments, settings
+        segments, profile_settings, plan_settings = self._structure_inputs(profile)
+        return values, vc, segments, profile_settings, plan_settings
 
-    @staticmethod
-    def _command(values, vc_json=None):
-        cmd = [sys.executable, '-u', '-m', 'combined_plan_profile.combined_plan_profile_v1_8a']
-        fields = [
-            'plan', 'profile', 'output_dir', 'template', 'titleblock_config',
-            'structures_csv', 'structure_settings_json', 'structure_label_preset', 'sheet_length',
-            'horizontal_scale', 'vertical_scale', 'station_origin', 'start_sta',
-            'end_sta', 'project_name', 'route_name', 'left_direction', 'right_direction',
-        ]
-        for key in fields:
-            if values[key]:
-                cmd.extend(['--' + key.replace('_', '-'), values[key]])
-        if vc_json:
-            cmd.extend(['--vertical-curve-sta-json', str(vc_json)])
-        return cmd
+    def _structure_inputs(self, profile):
+        editor = getattr(self.owner, 'structure_editor', None)
+        segments = tuple(editor.segments) if editor is not None else ()
+        if not segments:
+            return segments, None, None
+        source = self.owner.dxf_path
+        if source is not None and profile != source:
+            raise ValueError('구조물을 적용할 종단 DXF를 메인 화면에서 먼저 불러오세요.')
+
+        # Capture the editor state on the main thread before drawing starts.
+        girder = editor.girder_settings()
+        label = editor.label_settings()
+        tunnel = editor.tunnel_settings()
+        abutment = None
+        if any(segment.kind == 'BRIDGE' for segment in segments):
+            abutment = Path(editor.bridge_abutment_plan_path())
+            if not abutment.is_file():
+                raise ValueError(f'교대 평면 템플릿 DXF 파일이 없습니다: {abutment}')
+        profile_settings = dict(
+            girder_settings=girder, pier_settings=editor.pier_settings(), label_settings=label,
+            tunnel_settings=tunnel, bridge_layer_colors=editor.bridge_layer_colors(),
+        )
+        plan_settings = PlanStructureSettings(
+            bridge_nominal_span=girder.girder_length, bridge_section=editor.bridge_plan_section(),
+            pier=editor.plan_pier_settings(), abutment_template=abutment,
+            tunnel=tunnel, plan_label=editor.plan_label_settings(), label=label,
+        )
+        return segments, profile_settings, plan_settings
 
     def _append(self, line):
         self.log.configure(state='normal')
@@ -424,13 +349,12 @@ class DrawingOutputWindow(tk.Toplevel):
 
     def _preview(self):
         try:
-            values, vc, segments, settings = self._values()
-            if segments is not None:
-                values['structures_csv'] = '<현재 GUI 구조물 CSV>'
-            if settings is not None:
-                values['structure_settings_json'] = '<현재 GUI 구조물 설정 JSON>'
-            command = self._command(values, '<현재 GUI 종곡선 JSON>' if vc else None)
-            self._append(subprocess.list2cmdline(command))
+            values, vc, segments, _, _ = self._values()
+            self._append(
+                f"종평면도 H{values['horizontal_scale']}/V{values['vertical_scale']} · "
+                f"시트 길이 {values['sheet_length']}m · 구조물 {len(segments)}개 · 종곡선 {len(vc)}개"
+            )
+            self._append(f"출력 폴더 · {values['output_dir']}")
         except (ValueError, OSError, TypeError, ezdxf.DXFError) as exc:
             messagebox.showerror('입력 오류', str(exc), parent=self)
 
@@ -441,7 +365,7 @@ class DrawingOutputWindow(tk.Toplevel):
             if not self._combined:
                 self._start_standalone()
                 return
-            values, vc, segments, settings = self._values()
+            values, vc, segments, profile_settings, plan_settings = self._values()
         except (ValueError, OSError, TypeError, ezdxf.DXFError) as exc:
             messagebox.showerror('입력 오류', str(exc), parent=self)
             return
@@ -449,7 +373,7 @@ class DrawingOutputWindow(tk.Toplevel):
         if folder.exists() and list(folder.glob('종평면도(*).dxf')):
             if not messagebox.askyesno('기존 결과 확인', '출력 폴더에 기존 종평면도 DXF가 있습니다. 계속하시겠습니까? CAD에서 파일을 닫아주세요.', parent=self):
                 return
-        self._run_job('종평면도 생성', self._worker, values, vc, segments, settings)
+        self._run_job('종평면도 생성', self._worker, values, vc, segments, profile_settings, plan_settings)
 
     def _start_standalone(self):
         profile, plan = self.export_profile.get(), self.export_plan.get()
@@ -494,39 +418,28 @@ class DrawingOutputWindow(tk.Toplevel):
                 self.events.put(('log', f'{label} 저장 실패 · {exc}'))
         self.events.put(('done', int(failed)))
 
-    def _worker(self, values, vc, segments, settings):
+    def _worker(self, values, vc, segments, profile_settings, plan_settings):
         try:
-            with tempfile.TemporaryDirectory(prefix='sierra_combined_') as tempdir:
-                vc_path = None
-                if vc:
-                    vc_path = Path(tempdir) / 'vertical_curves.json'
-                    vc_path.write_text(json.dumps(vc, ensure_ascii=False, indent=2), encoding='utf-8')
-                if segments is not None:
-                    from structure_engine import export_csv
-                    structure_path = Path(tempdir) / 'structure_segments.csv'
-                    export_csv(segments, structure_path)
-                    values['structures_csv'] = str(structure_path)
-                    self.events.put(('log', f'[G1-2C-2] 구조물 {len(segments)}개 자동 연동 (임시 CSV)'))
-                if settings is not None:
-                    settings_path = Path(tempdir) / 'structure_settings.json'
-                    settings_path.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding='utf-8')
-                    values['structure_settings_json'] = str(settings_path)
-                    self.events.put(('log', '[G1-2D-2] 구조물 상세 설정·교대/터널 DXF 자동 연동 (임시 JSON)'))
-                cmd = self._command(values, vc_path)
-                Path(values['output_dir']).mkdir(parents=True, exist_ok=True)
-                self.events.put(('log', subprocess.list2cmdline(cmd)))
-                proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, encoding='utf-8', errors='replace', bufsize=1,
-                                        cwd=str(Path(__file__).resolve().parent.parent))
-                self.process = proc
-                for line in proc.stdout:
-                    self.events.put(('log', line))
-                code = proc.wait()
-                self.events.put(('done', code))
+            self.events.put(('log', f'메인 구조물 {len(segments)}개 · 종곡선 {len(vc)}개'))
+            for output, start, end, _ in build(
+                template=values['template'] or Path(__file__).with_name('도각.dxf'),
+                plan=values['plan'], profile=values['profile'], output_dir=values['output_dir'],
+                sheet_length=float(values['sheet_length']), horizontal_scale=float(values['horizontal_scale']),
+                vertical_scale=float(values['vertical_scale']), station_origin=float(values['station_origin'] or 0),
+                start_sta=float(values['start_sta']) if values['start_sta'] else None,
+                end_sta=float(values['end_sta']) if values['end_sta'] else None,
+                project_name=values['project_name'] or None, route_name=values['route_name'] or None,
+                titleblock_config_path=values['titleblock_config'] or None,
+                left_direction=values['left_direction'] or METADATA_DEFAULTS['left_direction'],
+                right_direction=values['right_direction'] or METADATA_DEFAULTS['right_direction'],
+                structure_label_preset=values['structure_label_preset'] or None,
+                structures=segments, profile_structure_settings=profile_settings,
+                plan_structure_settings=plan_settings, vertical_curve_station_lengths=vc,
+            ):
+                self.events.put(('log', f'[시트 완료] {Path(output).name} | STA {start:g}~{end:g}m'))
+            self.events.put(('done', 0))
         except Exception as exc:
             self.events.put(('error', str(exc)))
-        finally:
-            self.process = None
 
     def _poll(self):
         if self._closing:

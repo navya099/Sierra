@@ -92,7 +92,6 @@ class AlignmentGUI:
         self.project_file_var = tk.StringVar(value='저장된 프로젝트 없음')
         self.project_metadata_vars = {key: tk.StringVar(value=value) for key, value in METADATA_DEFAULTS.items()}
         self.project_drawing_vars = {key: tk.StringVar(value=value) for key, value in DRAWING_DEFAULTS.items()}
-        self.project_structure_vars = None
         self._saved_project = None
         self._combined_window = None
         self.last_vips = []
@@ -362,20 +361,11 @@ class AlignmentGUI:
         win.grab_set()
         fields['project_name'].focus_set()
 
-    def combined_structure_vars(self):
-        if self.project_structure_vars is None:
-            enabled = bool(self.structure_editor.segments)
-            self.project_structure_vars = (tk.BooleanVar(value=enabled), tk.BooleanVar(value=enabled))
-        return self.project_structure_vars
-
     def _snapshot_project(self, profile):
         interval = float(self.interval_var.get())
         if not math.isfinite(interval) or interval <= 0:
             raise ValueError('증분측점 간격은 0보다 큰 유한한 숫자여야 합니다.')
-        if self.project_structure_vars is None:
-            use_structures = use_structure_settings = bool(self.structure_editor.segments)
-        else:
-            use_structures, use_structure_settings = (var.get() for var in self.project_structure_vars)
+        has_structures = bool(self.structure_editor.segments)
         return SierraProject(
             profile=profile,
             metadata={key: var.get().strip() for key, var in self.project_metadata_vars.items()},
@@ -383,7 +373,7 @@ class AlignmentGUI:
             interval=interval, auto_watch=self.auto_var.get(), curve_lengths=dict(self.vc_lengths),
             segments=list(self.structure_editor.segments),
             structure_settings=self.structure_editor.project_settings(),
-            use_structures=use_structures, use_structure_settings=use_structure_settings,
+            use_structures=has_structures, use_structure_settings=has_structures,
         )
 
     def _confirm_project_replacement(self):
@@ -449,17 +439,30 @@ class AlignmentGUI:
         self.interval_var.set(str(project.interval))
         self.auto_var.set(project.auto_watch)
         self.vc_lengths = project.curve_lengths.copy()
-        self.structure_editor.restore_project_segments(project.segments)
+        self.structure_editor.restore_project_segments(self._project_segments(project))
         for variables, values in ((self.project_metadata_vars, project.metadata),
                                   (self.project_drawing_vars, project.drawing)):
             for key, value in values.items():
                 variables[key].set(value)
-        structures, settings = self.combined_structure_vars()
-        structures.set(project.use_structures)
-        settings.set(project.use_structure_settings)
-        self._set_project_file(path, project)
+        self._set_project_file(path, self._snapshot_project(project.profile))
         self._activate_profile(project.profile)
         self._log(f'프로젝트 열기: {path}')
+
+    def _project_segments(self, project):
+        if project.drawing['structure_settings_json'] and not project.use_structure_settings:
+            self._log('이전 프로젝트의 외부 구조물 설정 JSON 대신 구조물 관리 탭의 상세 설정을 사용합니다.')
+        csv_path = project.drawing['structures_csv']
+        if project.segments or not csv_path:
+            return project.segments
+        from structure_engine import load_manual_csv
+
+        try:
+            segments = load_manual_csv(csv_path)
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            self._log(f'이전 프로젝트의 구조물 CSV 불러오기 실패: {exc}')
+            return []
+        self._log(f'이전 프로젝트의 구조물 CSV를 구조물 목록으로 가져왔습니다: {len(segments)}개')
+        return segments
 
     def _set_project_file(self, path, snapshot):
         self.project_path = path
@@ -516,9 +519,6 @@ class AlignmentGUI:
                                         (self.project_drawing_vars, DRAWING_DEFAULTS)):
                 for key, value in defaults.items():
                     variables[key].set(value)
-            if self.project_structure_vars is not None:
-                for var in self.project_structure_vars:
-                    var.set(False)
         self._activate_profile(path)
 
     def _activate_profile(self, path):
