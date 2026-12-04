@@ -478,7 +478,7 @@ def create_profile_drawing(source_dxf: str | Path, output_dxf: str | Path,
                       else (pole_left, pole_mid))
             # DXF SOLID order: top-left, top-right, bottom-left, bottom-right.
             msp.add_solid([(xl, yt), (xr, yt), (xl, yb), (xr, yb)],
-                          dxfattribs={'layer': 'ELEVATION_POLE', 'color': 7})
+                          dxfattribs={'layer': 'ELEVATION_POLE', 'color': solid_color})
         for x in (pole_left, pole_mid, pole_right):
             _line(msp, x, pole_bottom, x, pole_top, 'ELEVATION_POLE')
         for i in range(count + 1):
