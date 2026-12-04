@@ -61,6 +61,7 @@ def audit(dxf, preset_path, legacy=None, datum_left=None, graph_datum_y=None, po
     interval = float(style['labels']['interval_m'])
     height = float(style['labels']['text_height'])
     leader = float(style['labels']['leader_length'])
+    note_height = float(style.get('note', {}).get('text_height', 3.0))
     horizontal_scale = float(preset['horizontal_scale'])
     vertical_scale = float(preset['vertical_scale'])
     # CAD uses metres in modelspace. Report output uses paper millimetres.
@@ -69,6 +70,7 @@ def audit(dxf, preset_path, legacy=None, datum_left=None, graph_datum_y=None, po
     pole = [e for e in ents if e.dxf.layer in POLE_LAYERS]
     solids = [e for e in pole if e.dxftype() == 'SOLID' and e.dxf.layer == 'ELEVATION_POLE']
     texts = [e for e in pole if e.dxftype() == 'TEXT' and e.dxf.layer == 'ELEVATION_POLE_TEXT']
+    notes = [e for e in pole if e.dxftype() == 'TEXT' and e.dxf.layer == 'ELEVATION_POLE_NOTE']
     lines = [e for e in pole if e.dxftype() == 'LINE' and e.dxf.layer == 'ELEVATION_POLE_TEXT']
     failures = []
     warnings = []
@@ -134,6 +136,11 @@ def audit(dxf, preset_path, legacy=None, datum_left=None, graph_datum_y=None, po
                 continue
             label_columns[round(float(matching[0].dxf.start.x), 4)].append((value, pos[1]))
         print(f'[LABEL GROUPS] poles={len(label_columns)} unmatched={unmatched}')
+        check(bool(notes), 'No ELEVATION_POLE_NOTE TEXT found')
+        for note in notes:
+            check(near(note.dxf.height, note_height),
+                  f'Pole note TEXT height {note.dxf.height:g} != {note_height:g}')
+        print(f'[POLE NOTES] count={len(notes)} heights={sorted({note.dxf.height for note in notes})}')
         # Absolute datum audit must use the datum belonging to each X-group.
         # Never apply one datum to all poles on a multi-pole sheet.
         sorted_columns = sorted(label_columns.items())

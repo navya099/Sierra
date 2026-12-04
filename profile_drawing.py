@@ -29,6 +29,7 @@ from tunnel_profile import TunnelSettings, draw_tunnel_bodies
 from tunnel_portal import draw_profile_portals
 from tunnel_portal_custom import draw_custom_profile_portals
 from profile_presets.elevation_pole_style import (
+    DEFAULT_ELEVATION_POLE_NOTE_TEXT_HEIGHT,
     elevation_pole_style_from_preset,
 )
 
@@ -488,10 +489,11 @@ def create_profile_drawing(source_dxf: str | Path, output_dxf: str | Path,
         # v1.9-B.3.2: original sample's vertical datum-reference note.
         # Position relative to the pole's right edge, as in SAMPLE_ELEVATION_POLE.dxf.
         _layer(doc, 'ELEVATION_POLE_NOTE', 7, 0)
+        note_height = style.note_text_height if style else DEFAULT_ELEVATION_POLE_NOTE_TEXT_HEIGHT
         _text(
             msp,
             '수준기면은 국토교통부 국토지리정보원 설정기면 0m를 100m로함.',
-            pole_right + 5.42, pole_bottom, 3.0,
+            pole_right + 5.42, pole_bottom, note_height,
             'ELEVATION_POLE_NOTE', rotation=90,
             align=TextEntityAlignment.LEFT,
         )

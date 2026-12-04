@@ -11,6 +11,9 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 
+DEFAULT_ELEVATION_POLE_NOTE_TEXT_HEIGHT = 3.0
+
+
 @dataclass(frozen=True, slots=True)
 class ElevationPoleSolidStyle:
     width: float
@@ -37,6 +40,7 @@ class ElevationPoleStyle:
     solid: ElevationPoleSolidStyle
     labels: ElevationPoleLabelStyle
     placement: ElevationPolePlacementStyle
+    note_text_height: float = DEFAULT_ELEVATION_POLE_NOTE_TEXT_HEIGHT
 
 
 def _object(value: Any, path: str) -> Mapping:
@@ -97,7 +101,14 @@ def elevation_pole_style_from_preset(
     path = "layout.annotations.elevation_pole"
     raw = _object(annotations["elevation_pole"], path)
 
-    _keys(raw, {"enabled", "solid", "labels", "placement"}, path)
+    expected = {"enabled", "solid", "labels", "placement"}
+    note_text_height = DEFAULT_ELEVATION_POLE_NOTE_TEXT_HEIGHT
+    if "note" in raw:
+        expected.add("note")
+        note = _object(raw["note"], f"{path}.note")
+        _keys(note, {"text_height"}, f"{path}.note")
+        note_text_height = _positive(note["text_height"], f"{path}.note.text_height")
+    _keys(raw, expected, path)
 
     if type(raw["enabled"]) is not bool:
         raise ValueError(f"{path}.enabled: boolean required")
@@ -152,4 +163,5 @@ def elevation_pole_style_from_preset(
             bottom=placement["bottom"],
             top=placement["top"],
         ),
+        note_text_height=note_text_height,
     )

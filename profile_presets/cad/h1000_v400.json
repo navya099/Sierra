@@ -248,6 +248,9 @@
     "text_height": 2.5,
     "leader_length": 13.75
   },
+  "note": {
+    "text_height": 3.0
+  },
   "placement": {
     "bottom": "band_top",
     "top": "plot_upper"

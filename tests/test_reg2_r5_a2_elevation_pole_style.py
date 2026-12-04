@@ -41,6 +41,19 @@ def test_h5000_values():
     assert style.solid.width == 12.5
     assert style.solid.stripe_height == 50.0
     assert style.labels.interval_m == 50.0
+    assert style.note_text_height == 3.0
+
+
+@pytest.mark.parametrize(
+    "note",
+    [None, {}, {"text_height": 0}, {"text_height": -1}, {"text_height": True},
+     {"text_height": float("inf")}, {"text_height": 4, "extra": 1}],
+)
+def test_invalid_note_style(note):
+    preset = make_preset()
+    preset["layout"]["annotations"]["elevation_pole"]["note"] = note
+    with pytest.raises(ValueError, match=r"elevation_pole\.note"):
+        elevation_pole_style_from_preset(preset)
 
 
 def test_missing_style():
