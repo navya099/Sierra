@@ -300,6 +300,7 @@ def generate(template,plan,output_dir,*,station_origin=0.,start_sta=None,end_sta
              audit_mode: str = "file",
              audit_debug: bool = False,
              sheet_style=None,
+             protected_paths=(),
              ):
     audit_mode = str(audit_mode).lower()
 
@@ -310,6 +311,8 @@ def generate(template,plan,output_dir,*,station_origin=0.,start_sta=None,end_sta
     drawing_mode = DrawingMode(drawing_mode)
     if horizontal_scale<=0:raise ValueError("축척은 양수여야 합니다")
     if prepared_plan is None:
+        if plan is None:
+            raise ValueError('평면선형 입력이 필요합니다.')
         pts,ds=read_alignment(plan)
         fl_global_width=read_fl_global_width(plan)
     else:
@@ -320,7 +323,13 @@ def generate(template,plan,output_dir,*,station_origin=0.,start_sta=None,end_sta
     end=station_origin+ds[-1] if end_sta is None else end_sta
     if start<station_origin-1e-7 or end>station_origin+ds[-1]+1e-7:
         raise ValueError("측점 범위가 FL 외부입니다")
-    if Path(template).resolve()==Path(plan).resolve():raise ValueError("템플릿과 선형 파일은 별도여야 합니다")
+    template_path = Path(template).resolve()
+    input_paths = {template_path, *(Path(path).resolve() for path in protected_paths)}
+    if plan is not None:
+        plan_path = Path(plan).resolve()
+        if template_path == plan_path:
+            raise ValueError('템플릿과 선형 파일은 별도여야 합니다')
+        input_paths.add(plan_path)
     out=Path(output_dir);out.mkdir(parents=True,exist_ok=True)
     results=[]
     ranges=sheet_ranges(start,end,sheet_length)
@@ -443,7 +452,7 @@ def generate(template,plan,output_dir,*,station_origin=0.,start_sta=None,end_sta
         for tag, before, after in updated['changes']:
             print(f"  {tag:<18}: {before!r} → {after!r}", flush=True)
         path=out/f"종평면도({number}).dxf"
-        if path.resolve() in (Path(template).resolve(),Path(plan).resolve()):
+        if path.resolve() in input_paths:
             raise ValueError("입력 파일 덮어쓰기 방지")
 
         # PROFILE-PERF1-P5-B-2

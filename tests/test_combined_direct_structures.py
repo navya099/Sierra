@@ -7,6 +7,7 @@ from bridge_plan import BridgePlanSection
 from bridge_plan_pier import PlanPierSettings
 from combined_plan_profile.combined_plan_profile_v1_8a import build
 from combined_plan_profile.plan_structure_renderer_b9 import PlanStructureSettings
+from horizontal_design import HorizontalPlan
 from structure_engine import StructureSegment
 from structure_label import LabelSettings
 from tunnel_profile import TunnelSettings
@@ -51,4 +52,33 @@ def test_combined_build_draws_in_memory_structures_and_curves(tmp_path, monkeypa
     layers = {entity.dxf.layer for entity in model}
     assert {'BRIDGE_GIRDER_PLAN', 'TUNNEL_BODY', 'TUNNEL_OUTER_PLAN', 'VERTICAL_CURVE_ORDINATE_TEXT'} <= layers
     assert not {'TUNNEL_PORTAL', 'TUNNEL_PORTAL_PLAN', 'STRUCTURE_LABEL_PLAN'} & layers
+    assert list(tmp_path.iterdir()) == [output]
+
+
+def test_combined_build_uses_in_memory_horizontal_plan(tmp_path, monkeypatch):
+    cad = Path(__file__).resolve().parents[1] / 'assets/test/cad'
+    plan_doc = ezdxf.new()
+    curve = {
+        'ip_no': 1, 'curve_type': 'simplecurve', 'direction': 'LEFT', 'band_offset_mm': 6.0,
+        'stations': {'BC': 500.0, 'EC': 700.0}, 'curve_start_sta_m': 500.0, 'curve_end_sta_m': 700.0,
+        'radius_m': 2000.0, 'ia': '5°', 'tl_m': 100.0, 'cl_m': 200.0,
+    }
+    plan = HorizontalPlan(plan_doc, {'ips': [curve], 'ip_count': 1}, 50.0, [(0, 0), (600, 0), (1200, 100)], 1.0)
+
+    def reject_file_loader(*args, **kwargs):
+        raise AssertionError('The drawing should receive curve data from the horizontal design')
+
+    core = 'combined_plan_profile.combined_plan_profile_v1_8a'
+    monkeypatch.setattr(f'{core}.extract_with_stations', reject_file_loader)
+    monkeypatch.setattr(f'{core}.read_fl', reject_file_loader)
+    (output, start, end, _), = build(
+        cad / '도각.dxf', None, cad / 'converted_dxf.dxf', tmp_path,
+        sheet_length=700, end_sta=750, horizontal_plan=plan,
+    )
+
+    assert (start, end) == (50, 750)
+    doc = ezdxf.readfile(output)
+    assert not doc.audit().has_errors
+    assert doc.modelspace().query('LWPOLYLINE[layer=="ZPP_PLAN_CENTER"]')
+    assert doc.modelspace().query('*[layer=="ALIGNMENT_CURVE"]')
     assert list(tmp_path.iterdir()) == [output]

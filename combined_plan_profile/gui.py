@@ -14,6 +14,7 @@ import ezdxf
 from profile_presets.loader import list_presets, load_preset, load_preset_file
 from sierra_project import DRAWING_DEFAULTS, METADATA_DEFAULTS
 from standalone_drawing import standalone_jobs
+from tacoma_plan import calculate_horizontal_plan
 from .combined_plan_profile_v1_8a import build
 from .plan_structure_renderer_b9 import PlanStructureSettings
 from .titleblock_attributes_v1_9a import validate_titleblock_config
@@ -37,6 +38,7 @@ class DrawingOutputWindow(tk.Toplevel):
         self.vars['profile'] = tk.StringVar(value=str(getattr(owner, 'dxf_path', '') or ''))
         self.export_profile = tk.BooleanVar(value=True)
         self.export_plan = tk.BooleanVar(value=bool(self.vars['plan'].get()))
+        self.use_project_plan = tk.BooleanVar(value=getattr(owner, 'project_horizontal_design', None) is not None)
         self.split_profile = tk.BooleanVar(value=False)
         self.auto_datum = tk.BooleanVar(value=True)
         self.exaggeration = tk.BooleanVar(value=True)
@@ -54,6 +56,7 @@ class DrawingOutputWindow(tk.Toplevel):
             variable = self.vars[key]
             self._preset_traces.append((variable, variable.trace_add('write', self._preset_changed)))
         self._preset_changed()
+        self._plan_source_trace = self.use_project_plan.trace_add('write', self._update_plan_source)
         self.protocol('WM_DELETE_WINDOW', self._close)
         self._poll_id = self.after(100, self._poll)
         self.bind('<Destroy>', self._destroyed)
@@ -63,11 +66,11 @@ class DrawingOutputWindow(tk.Toplevel):
         container.pack(fill='both', expand=True)
         inputs = ttk.LabelFrame(container, text='입력 도면 및 출력 폴더', padding=8)
         inputs.pack(fill='x')
-        self._path_rows(inputs, [
+        self._plan_path_fields = self._path_rows(inputs, [
             ('profile', '종단선형 DXF', [('DXF', '*.dxf')]),
             ('plan', '평면선형 DXF', [('DXF', '*.dxf')]),
             ('output_dir', '출력 폴더', None),
-        ])
+        ])['plan']
 
         preset = ttk.LabelFrame(container, text='축척 프리셋', padding=8)
         preset.pack(fill='x', pady=(6, 6))
@@ -109,23 +112,29 @@ class DrawingOutputWindow(tk.Toplevel):
         scrollbar.pack(side='right', fill='y')
 
     def _path_rows(self, frame, rows):
+        widgets = {}
         for row, (key, label, types) in enumerate(rows):
             ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', pady=2)
-            ttk.Entry(frame, textvariable=self.vars[key]).grid(row=row, column=1, sticky='ew', padx=8)
-            ttk.Button(frame, text='찾아보기', command=lambda key=key, types=types:
-                       self._browse(key, 'dir' if types is None else 'file', types)).grid(row=row, column=2)
+            entry = ttk.Entry(frame, textvariable=self.vars[key])
+            button = ttk.Button(frame, text='찾아보기', command=lambda key=key, types=types:
+                                self._browse(key, 'dir' if types is None else 'file', types))
+            entry.grid(row=row, column=1, sticky='ew', padx=8)
+            button.grid(row=row, column=2)
+            widgets[key] = (entry, button)
         frame.columnconfigure(1, weight=1)
+        return widgets
 
     def _fields(self, parent, fields):
+        entries = {}
         for index, (key, label) in enumerate(fields):
             row, column = divmod(index, 2)
             column *= 2
             ttk.Label(parent, text=label).grid(row=row, column=column, sticky='w', pady=2)
-            ttk.Entry(parent, textvariable=self.vars[key], width=18).grid(
-                row=row, column=column+1, sticky='ew', padx=(6, 12), pady=2,
-            )
+            entry = entries[key] = ttk.Entry(parent, textvariable=self.vars[key], width=18)
+            entry.grid(row=row, column=column+1, sticky='ew', padx=(6, 12), pady=2)
         parent.columnconfigure(1, weight=1)
         parent.columnconfigure(3, weight=1)
+        return entries
 
     def _build_standalone(self):
         tab = self.standalone_tab
@@ -146,6 +155,13 @@ class DrawingOutputWindow(tk.Toplevel):
 
     def _build_combined(self):
         tab = self.combined_tab
+        if self.owner is not None:
+            source = ttk.Frame(tab)
+            source.pack(fill='x', pady=(0, 4))
+            ttk.Radiobutton(source, text='프로젝트 평면선형', variable=self.use_project_plan, value=True).pack(side='left')
+            ttk.Radiobutton(source, text='외부 평면 DXF', variable=self.use_project_plan, value=False).pack(side='left', padx=8)
+            ttk.Button(source, text='평면선형 설계', command=lambda: self.owner.edit_horizontal_design(
+                parent=self)).pack(side='left')
         paths = ttk.Frame(tab)
         paths.pack(fill='x')
         self._path_rows(paths, [
@@ -153,12 +169,17 @@ class DrawingOutputWindow(tk.Toplevel):
         ])
         fields = ttk.Frame(tab)
         fields.pack(fill='x', pady=3)
-        self._fields(fields, [
+        self._combined_origin = self._fields(fields, [
             ('sheet_length', '시트 길이 (m)'), ('station_origin', '평면 측점 원점 (m)'),
             ('start_sta', '시작 측점 (선택)'), ('end_sta', '종료 측점 (선택)'),
             ('project_name', '사업명'), ('route_name', '노선명'),
             ('left_direction', '좌측 방향'), ('right_direction', '우측 방향'),
-        ])
+        ])['station_origin']
+
+    def _update_plan_source(self, *_):
+        state = 'disabled' if self._combined and self.use_project_plan.get() else 'normal'
+        for field in (*self._plan_path_fields, self._combined_origin):
+            field.configure(state=state)
 
     def select_output(self, *, combined=False):
         self.tabs.select(self.combined_tab if combined else self.standalone_tab)
@@ -183,6 +204,7 @@ class DrawingOutputWindow(tk.Toplevel):
             raise ValueError('종평면도에는 H1000 이상인 CAD 스키마 v2 프리셋이 필요합니다.')
 
     def _preset_changed(self, *_):
+        self._update_plan_source()
         mode = self._mode()
         choices = self._builtins.get(mode, {})
         if self._combined:
@@ -258,11 +280,13 @@ class DrawingOutputWindow(tk.Toplevel):
         if value:
             self.vars[key].set(value)
 
-    def _inputs(self, *, require_plan):
+    def _inputs(self, *, require_plan, use_external_plan=True):
         values = {k: v.get().strip() for k, v in self.vars.items()}
         if not values['profile'] or not Path(values['profile']).is_file():
             raise ValueError('유효한 종단선형 DXF를 선택하세요.')
-        if require_plan or values['plan']:
+        if not use_external_plan:
+            values['plan'] = ''
+        elif require_plan or values['plan']:
             if not values['plan'] or not Path(values['plan']).is_file():
                 raise ValueError('유효한 평면선형 DXF를 선택하세요.')
             values['plan'] = str(Path(values['plan']).resolve())
@@ -291,7 +315,14 @@ class DrawingOutputWindow(tk.Toplevel):
         return length
 
     def _values(self):
-        values = self._inputs(require_plan=True)
+        use_project = self.use_project_plan.get()
+        design = getattr(self.owner, 'project_horizontal_design', None) if use_project else None
+        if use_project and design is None:
+            raise ValueError('평면선형 설계에서 프로젝트 좌표를 먼저 입력하세요.')
+        values = self._inputs(require_plan=not use_project, use_external_plan=not use_project)
+        values['horizontal_design'] = design
+        if design is not None:
+            values['station_origin'] = str(design.start_sta)
         preset, path = self._selected_preset()
         values.update(horizontal_scale=str(preset['horizontal_scale']), vertical_scale=str(preset['vertical_scale']),
                       structure_label_preset=str(Path(path).resolve()) if path else '')
@@ -359,6 +390,7 @@ class DrawingOutputWindow(tk.Toplevel):
                 f"시트 길이 {values['sheet_length']}m · 구조물 {len(segments)}개 · 종곡선 {len(vc)}개"
             )
             self._append(f"도면 제목 · {values['titleblock']['drawing_title']}")
+            self._append(f"평면선형 · {'프로젝트 설계' if values['horizontal_design'] else '외부 DXF'}")
             self._append(f"출력 폴더 · {values['output_dir']}")
         except (ValueError, OSError, TypeError, ezdxf.DXFError) as exc:
             messagebox.showerror('입력 오류', str(exc), parent=self)
@@ -426,9 +458,15 @@ class DrawingOutputWindow(tk.Toplevel):
     def _worker(self, values, vc, segments, profile_settings, plan_settings):
         try:
             self.events.put(('log', f'메인 구조물 {len(segments)}개 · 종곡선 {len(vc)}개'))
+            design = values['horizontal_design']
+            horizontal_plan = None
+            if design is not None:
+                self.events.put(('log', '프로젝트 단선 평면선형 계산 중'))
+                horizontal_plan = calculate_horizontal_plan(design)
             for output, start, end, _ in build(
                 template=values['template'] or Path(__file__).with_name('도각.dxf'),
-                plan=values['plan'], profile=values['profile'], output_dir=values['output_dir'],
+                plan=values['plan'] or None, profile=values['profile'], output_dir=values['output_dir'],
+                horizontal_plan=horizontal_plan,
                 sheet_length=float(values['sheet_length']), horizontal_scale=float(values['horizontal_scale']),
                 vertical_scale=float(values['vertical_scale']), station_origin=float(values['station_origin'] or 0),
                 start_sta=float(values['start_sta']) if values['start_sta'] else None,
@@ -469,6 +507,7 @@ class DrawingOutputWindow(tk.Toplevel):
     def _destroyed(self, event):
         if event.widget is self:
             self.after_cancel(self._poll_id)
+            self.use_project_plan.trace_remove('write', self._plan_source_trace)
             for variable, token in self._preset_traces:
                 variable.trace_remove('write', token)
 

@@ -93,6 +93,7 @@ class AlignmentGUI:
         self.project_file_var = tk.StringVar(value='저장된 프로젝트 없음')
         self.project_titleblock = validate_titleblock_config({})
         self.project_metadata_vars = {key: tk.StringVar(value=value) for key, value in METADATA_DEFAULTS.items()}
+        self.project_horizontal_design = None
         self.project_drawing_vars = {key: tk.StringVar(value=value) for key, value in DRAWING_DEFAULTS.items()}
         self._saved_project = None
         self._combined_window = None
@@ -120,6 +121,7 @@ class AlignmentGUI:
         file_menu.add_command(label='프로젝트 열기...', command=self.open_project)
         file_menu.add_command(label='프로젝트 저장...', command=self.save_current_project)
         file_menu.add_command(label='사업 정보...', command=self.edit_project_metadata)
+        file_menu.add_command(label='평면선형 설계...', command=self.edit_horizontal_design)
         file_menu.add_separator()
         file_menu.add_command(label='지반고 TXT 불러오기', command=self.open_txt)
         file_menu.add_command(label='설계 DXF 불러오기', command=self.open_dxf)
@@ -166,6 +168,7 @@ class AlignmentGUI:
         ttk.Button(project_controls, text='프로젝트 열기', command=self.open_project).pack(side='left', padx=(0, 5))
         ttk.Button(project_controls, text='프로젝트 저장', command=self.save_current_project).pack(side='left', padx=(0, 5))
         ttk.Button(project_controls, text='사업 정보', command=self.edit_project_metadata).pack(side='left', padx=(0, 10))
+        ttk.Button(project_controls, text='평면선형 설계', command=self.edit_horizontal_design).pack(side='left', padx=(0, 10))
         ttk.Label(project_controls, textvariable=self.project_file_var).pack(side='left', fill='x', expand=True)
 
         summary = ttk.Frame(outer)
@@ -346,6 +349,16 @@ class AlignmentGUI:
             self.project_titleblock, apply,
         )
 
+    def edit_horizontal_design(self, *, parent=None):
+        from horizontal_design_gui import edit_horizontal_design
+
+        def apply(design):
+            self.project_horizontal_design = design
+            if self._combined_window is not None and self._combined_window.winfo_exists():
+                self._combined_window.use_project_plan.set(design is not None)
+
+        return edit_horizontal_design(parent or self.root, self.project_horizontal_design, apply)
+
     def _snapshot_project(self, profile):
         interval = float(self.interval_var.get())
         if not math.isfinite(interval) or interval <= 0:
@@ -360,21 +373,23 @@ class AlignmentGUI:
             structure_settings=self.structure_editor.project_settings(),
             use_structures=has_structures, use_structure_settings=has_structures,
             titleblock=validate_titleblock_config(self.project_titleblock),
+            horizontal_design=self.project_horizontal_design,
         )
 
     def _confirm_project_replacement(self):
         source = self.dxf_path or (self._saved_project.profile if self._saved_project else None)
-        if source is None:
-            return True
         try:
-            current = self._snapshot_project(source)
-            if self._saved_project is None:
+            if source is None:
+                unmodified = self.project_horizontal_design is None
+            elif self._saved_project is None:
+                current = self._snapshot_project(source)
                 unmodified = (not current.curve_lengths and not current.segments
+                              and current.horizontal_design is None
                               and current.metadata == METADATA_DEFAULTS and current.drawing == DRAWING_DEFAULTS
                               and current.structure_settings == self._default_structure_settings
                               and current.titleblock == validate_titleblock_config({}))
             else:
-                unmodified = current == self._saved_project
+                unmodified = self._snapshot_project(source) == self._saved_project
         except ValueError:
             unmodified = False
         return (self._vc_editor is None and unmodified) or messagebox.askyesno(
@@ -424,6 +439,7 @@ class AlignmentGUI:
             messagebox.showerror('프로젝트 열기 실패', str(exc), parent=parent)
             return
         self.project_titleblock = project.titleblock
+        self.project_horizontal_design = project.horizontal_design
         self.interval_var.set(str(project.interval))
         self.auto_var.set(project.auto_watch)
         self.vc_lengths = project.curve_lengths.copy()
@@ -502,6 +518,7 @@ class AlignmentGUI:
                 return
             self._set_project_file(None, None)
             self.project_titleblock = validate_titleblock_config({})
+            self.project_horizontal_design = None
             self.vc_lengths.clear()
             self.structure_editor.clear_for_new_project()
             for variables, defaults in ((self.project_metadata_vars, METADATA_DEFAULTS),
@@ -515,6 +532,7 @@ class AlignmentGUI:
         self.dxf_path = path
         if self._combined_window is not None and self._combined_window.winfo_exists():
             self._combined_window.vars['profile'].set(str(path))
+            self._combined_window.use_project_plan.set(self.project_horizontal_design is not None)
         self.file_var.set(str(path))
         self._clear_results()
         self.status_var.set('DXF 감시 준비')
