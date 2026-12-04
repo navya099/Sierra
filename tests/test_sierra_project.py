@@ -5,6 +5,7 @@ import pytest
 
 from horizontal_design import HorizontalDesign
 from sierra_project import DRAWING_DEFAULTS, METADATA_DEFAULTS, SierraProject, load_project, save_project
+from station_markers import StationMarker
 from structure_engine import StructureSegment
 
 
@@ -51,6 +52,7 @@ def test_project_saved_before_unified_output_uses_default_report_settings(projec
     del data['drawing']['standalone_mode']
     del data['drawing']['report_preset']
     del data['horizontal_design']
+    del data['station_markers']
     path.write_text(json.dumps(data), encoding='utf-8')
 
     restored = load_project(path)
@@ -58,6 +60,14 @@ def test_project_saved_before_unified_output_uses_default_report_settings(projec
     assert restored.drawing['report_preset'] == ''
     assert restored.drawing['horizontal_scale'] == '5000'
     assert restored.horizontal_design is None
+    assert restored.station_markers == ()
+
+
+def test_project_station_markers_round_trip(project):
+    design, path = project
+    design.station_markers = (StationMarker('시점역', 0), StationMarker('중앙역', 700.125))
+    save_project(design, path)
+    assert load_project(path) == design
 
 
 def test_project_horizontal_design_round_trip(project):

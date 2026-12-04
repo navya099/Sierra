@@ -10,11 +10,12 @@ from profile_transform import DrawingMode
 from profile_presets.loader import load_preset, load_preset_file
 from profile_presets.runtime import to_drawing_preset
 from profile_presets.plan_annotation_style import plan_style_from_preset
-from plan_geometry import measure_centerline, read_fl
+from plan_geometry import measure_centerline, position_at, read_fl
 from structure_label import ProfileLabelStyle
 from profile_calculator import read_ground_points
 from dxf_reader import extract_profile
-from .combined_plan_profile_v1_7_core import generate, read_alignment
+from .combined_plan_profile_v1_7_core import clip_to_plan_polygon, generate, make_plan_matchline_polygon, read_alignment
+from station_marker_drawing import draw_station_marker, markers_on_sheet
 from .plan_entities_v1_7 import render_plan_entities, DEFAULT_LAYERS, _station_of_point
 from .plan_ip_lines_v1_8a import render_ip_lines
 from .plan_ip_labels_v1_8b import render_ip_labels
@@ -153,7 +154,7 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
           audit_mode='file',
           audit_debug=False, *, structures=None, profile_structure_settings=None,
           plan_structure_settings=None, vertical_curve_station_lengths=None, titleblock_config=None,
-          horizontal_plan=None):
+          horizontal_plan=None, station_markers=()):
     """Build combined sheets from CLI files or in-memory design inputs."""
     if (plan is None) == (horizontal_plan is None):
         raise ValueError('평면선형 DXF 또는 프로젝트 평면설계 중 하나를 지정하세요.')
@@ -280,6 +281,7 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
             alignment_data=alignment_data,
             profile_ground_points=ground, # P4-A
             profile_vip=vip,
+            station_markers=markers_on_sheet(station_markers, a, b, last_sheet=b == end),
             **structure_kwargs,
         )
 
@@ -369,6 +371,24 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
                 a, b, station_origin, fl_points, fl_distances,
                 plan_rect=plan_rect,
             )
+
+        sheet_markers = markers_on_sheet(station_markers, a, b, last_sheet=b == end)
+        if sheet_markers:
+            _, edges = make_plan_matchline_polygon(a, b, station_origin, fl_points, fl_distances,
+                                                   transform, rect=plan_rect)
+            bottom, top = plan_rect[1], plan_rect[3]
+            for marker in sheet_markers:
+                sta = min(b, max(a, marker.sta))
+                xy = transform(position_at(sta - station_origin, fl_points, fl_distances))
+                if clip_to_plan_polygon(xy, xy, edges, rect=plan_rect) is None:
+                    print(f'[정거장] {index}시트 평면 표시 범위 밖: {marker.name} (STA {marker.sta:g}m)', flush=True)
+                    continue
+                offset = 14.0 * frame_factor
+                label_y = xy[1] + offset if xy[1] + offset < top else max(bottom + 2.5 * frame_factor, xy[1] - offset)
+                ratio = (label_y - bottom) / (top - bottom)
+                bounds = tuple(x_bottom + ratio * (x_top - x_bottom) for x_bottom, x_top, _, _ in edges)
+                draw_station_marker(doc, marker, xy, factor=frame_factor, layer='PLAN_STATION_MARKER',
+                                    label_y=label_y, label_bounds=bounds)
     return generate(template,plan,output_dir,station_origin=station_origin,
          start_sta=start,end_sta=end,sheet_length=sheet_length,
          horizontal_scale=horizontal_scale,vertical_scale=vertical_scale,

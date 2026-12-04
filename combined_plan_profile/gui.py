@@ -162,6 +162,8 @@ class DrawingOutputWindow(tk.Toplevel):
             ttk.Radiobutton(source, text='외부 평면 DXF', variable=self.use_project_plan, value=False).pack(side='left', padx=8)
             ttk.Button(source, text='평면선형 설계', command=lambda: self.owner.edit_horizontal_design(
                 parent=self)).pack(side='left')
+            ttk.Button(source, text='정거장 위치', command=lambda: self.owner.edit_station_markers(
+                parent=self)).pack(side='left', padx=8)
         paths = ttk.Frame(tab)
         paths.pack(fill='x')
         self._path_rows(paths, [
@@ -344,6 +346,10 @@ class DrawingOutputWindow(tk.Toplevel):
             raise ValueError('출력 파일이 종단선형 원본과 충돌합니다. 다른 출력 폴더를 선택하세요.')
         vc = self.owner.vertical_curve_lengths_for(values['profile']) if self.owner else {}
         values['titleblock'] = validate_titleblock_config(getattr(self.owner, 'project_titleblock', {}))
+        values['station_markers'] = getattr(self.owner, 'project_station_markers', ())
+        active_profile = getattr(self.owner, 'dxf_path', None)
+        if values['station_markers'] and active_profile is not None and profile != active_profile:
+            raise ValueError('정거장을 적용할 종단 DXF를 메인 화면에서 먼저 불러오세요.')
         segments, profile_settings, plan_settings = self._structure_inputs(profile)
         return values, vc, segments, profile_settings, plan_settings
 
@@ -391,6 +397,7 @@ class DrawingOutputWindow(tk.Toplevel):
             )
             self._append(f"도면 제목 · {values['titleblock']['drawing_title']}")
             self._append(f"평면선형 · {'프로젝트 설계' if values['horizontal_design'] else '외부 DXF'}")
+            self._append(f"등록 정거장 · {len(values['station_markers'])}개")
             self._append(f"출력 폴더 · {values['output_dir']}")
         except (ValueError, OSError, TypeError, ezdxf.DXFError) as exc:
             messagebox.showerror('입력 오류', str(exc), parent=self)
@@ -467,6 +474,7 @@ class DrawingOutputWindow(tk.Toplevel):
                 template=values['template'] or Path(__file__).with_name('도각.dxf'),
                 plan=values['plan'] or None, profile=values['profile'], output_dir=values['output_dir'],
                 horizontal_plan=horizontal_plan,
+                station_markers=values['station_markers'],
                 sheet_length=float(values['sheet_length']), horizontal_scale=float(values['horizontal_scale']),
                 vertical_scale=float(values['vertical_scale']), station_origin=float(values['station_origin'] or 0),
                 start_sta=float(values['start_sta']) if values['start_sta'] else None,

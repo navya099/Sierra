@@ -1,6 +1,9 @@
 from pathlib import Path
 
 import ezdxf
+from ezdxf.lldxf.encoding import decode_dxf_unicode
+from ezdxf.math import Vec2, is_point_on_line_2d
+import pytest
 
 from bridge_girder import GirderSettings
 from bridge_plan import BridgePlanSection
@@ -8,6 +11,7 @@ from bridge_plan_pier import PlanPierSettings
 from combined_plan_profile.combined_plan_profile_v1_8a import build
 from combined_plan_profile.plan_structure_renderer_b9 import PlanStructureSettings
 from horizontal_design import HorizontalPlan
+from station_markers import StationMarker
 from structure_engine import StructureSegment
 from structure_label import LabelSettings
 from tunnel_profile import TunnelSettings
@@ -82,3 +86,47 @@ def test_combined_build_uses_in_memory_horizontal_plan(tmp_path, monkeypatch):
     assert doc.modelspace().query('LWPOLYLINE[layer=="ZPP_PLAN_CENTER"]')
     assert doc.modelspace().query('*[layer=="ALIGNMENT_CURVE"]')
     assert list(tmp_path.iterdir()) == [output]
+
+
+@pytest.mark.parametrize('project_plan, horizontal_scale, vertical_scale', [(False, 1000, 400), (True, 5000, 1000)])
+def test_combined_station_markers_follow_sheet_boundaries(tmp_path, project_plan, horizontal_scale, vertical_scale):
+    cad = Path(__file__).resolve().parents[1] / 'assets/test/cad'
+    source = cad / '본선평면선형.dxf'
+    plan = None
+    if project_plan:
+        plan = HorizontalPlan(ezdxf.new(), {'ips': []}, 100.0, [(0, 0), (1800, 0)], 1.0)
+        source = None
+
+    outputs = build(
+        cad / '도각.dxf', source, cad / 'converted_dxf.dxf', tmp_path,
+        sheet_length=700, horizontal_scale=horizontal_scale, vertical_scale=vertical_scale,
+        start_sta=100, end_sta=1500, horizontal_plan=plan,
+        station_markers=tuple(StationMarker(name, sta) for name, sta in (
+            ('시점역', 100), ('중간역', 450.125), ('경계역', 800), ('종점역', 1500), ('범위밖', 1501),
+        )),
+    )
+
+    expected = [
+        ['시점역  0km100.00', '중간역  0km450.13'],
+        ['경계역  0km800.00', '종점역  1km500.00'],
+    ]
+    assert len(outputs) == len(expected)
+    for (output, *_), labels in zip(outputs, expected):
+        doc = ezdxf.readfile(output)
+        msp = doc.modelspace()
+        assert not doc.audit().has_errors
+        for layer, alignment_layer in (('PLAN_STATION_MARKER', 'ZPP_PLAN_CENTER'),
+                                       ('PROFILE_STATION_MARKER', 'PLAN_PROFILE')):
+            texts = msp.query(f'TEXT[layer=="{layer}"]')
+            assert [decode_dxf_unicode(ent.dxf.text) for ent in texts] == labels
+            assert all(ent.dxf.height == 2.5 * horizontal_scale / 1000 for ent in texts)
+            circles = msp.query(f'CIRCLE[layer=="{layer}"]')
+            assert len(circles) == len(labels)
+            polylines = msp.query(f'LWPOLYLINE[layer=="{alignment_layer}"]')
+            segments = []
+            for line in polylines:
+                vertices = [Vec2(xy) for xy in line.get_points('xy')]
+                segments.extend(zip(vertices, vertices[1:]))
+            for circle in circles:
+                point = Vec2(circle.dxf.center)
+                assert any(is_point_on_line_2d(point, a, b, ray=False, abs_tol=1e-7) for a, b in segments)

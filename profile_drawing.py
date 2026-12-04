@@ -21,6 +21,7 @@ from profile_presets.runtime import to_drawing_preset
 from profile_transform import ProfileTransform, DrawingMode
 from profile_datum import DatumConfig, DatumSegment, plan_datum_segments
 from alignment_band import draw_alignment_band
+from station_marker_drawing import draw_station_marker
 from bridge_girder import GirderSettings, draw_bridge_girders
 from bridge_abutment import draw_profile_abutments
 from bridge_pier import PierSettings, draw_profile_piers
@@ -134,7 +135,8 @@ def create_profile_drawing(source_dxf: str | Path, output_dxf: str | Path,
                            structure_label_style: ProfileLabelStyle | None = None,
                            alignment_data: dict | None = None,
                            profile_ground_points=None,
-                           profile_vip=None) -> dict:
+                           profile_vip=None,
+                           station_markers=()) -> dict:
 
     """Build final_result.dxf without ever modifying the source drawing."""
     options = options or DrawingOptions()
@@ -1007,6 +1009,16 @@ def create_profile_drawing(source_dxf: str | Path, output_dxf: str | Path,
         for entity in list(msp):
             if entity.dxf.layer in hidden_layers:
                 msp.delete_entity(entity)
+
+    paper_factor = options.horizontal_scale / 1000.0
+    for marker in station_markers:
+        sta = min(end, max(start, marker.sta))
+        x = display_sta(sta)
+        y = display_el(rendered_plan.at(sta)[0], datum_at(sta))
+        offset = 12.0 * paper_factor
+        label_y = y + offset if y + offset < yhi else max(ylo + 2.5 * paper_factor, y - offset)
+        draw_station_marker(doc, marker, (x, y), factor=paper_factor, layer='PROFILE_STATION_MARKER',
+                            label_y=label_y, label_bounds=(label_left, data_right))
 
     if target_doc is None:
         output.parent.mkdir(parents=True, exist_ok=True)

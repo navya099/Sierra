@@ -94,6 +94,7 @@ class AlignmentGUI:
         self.project_titleblock = validate_titleblock_config({})
         self.project_metadata_vars = {key: tk.StringVar(value=value) for key, value in METADATA_DEFAULTS.items()}
         self.project_horizontal_design = None
+        self.project_station_markers = ()
         self.project_drawing_vars = {key: tk.StringVar(value=value) for key, value in DRAWING_DEFAULTS.items()}
         self._saved_project = None
         self._combined_window = None
@@ -122,6 +123,7 @@ class AlignmentGUI:
         file_menu.add_command(label='프로젝트 저장...', command=self.save_current_project)
         file_menu.add_command(label='사업 정보...', command=self.edit_project_metadata)
         file_menu.add_command(label='평면선형 설계...', command=self.edit_horizontal_design)
+        file_menu.add_command(label='정거장 위치...', command=self.edit_station_markers)
         file_menu.add_separator()
         file_menu.add_command(label='지반고 TXT 불러오기', command=self.open_txt)
         file_menu.add_command(label='설계 DXF 불러오기', command=self.open_dxf)
@@ -169,6 +171,7 @@ class AlignmentGUI:
         ttk.Button(project_controls, text='프로젝트 저장', command=self.save_current_project).pack(side='left', padx=(0, 5))
         ttk.Button(project_controls, text='사업 정보', command=self.edit_project_metadata).pack(side='left', padx=(0, 10))
         ttk.Button(project_controls, text='평면선형 설계', command=self.edit_horizontal_design).pack(side='left', padx=(0, 10))
+        ttk.Button(project_controls, text='정거장 위치', command=self.edit_station_markers).pack(side='left', padx=(0, 10))
         ttk.Label(project_controls, textvariable=self.project_file_var).pack(side='left', fill='x', expand=True)
 
         summary = ttk.Frame(outer)
@@ -359,6 +362,14 @@ class AlignmentGUI:
 
         return edit_horizontal_design(parent or self.root, self.project_horizontal_design, apply)
 
+    def edit_station_markers(self, *, parent=None):
+        from station_markers_gui import edit_station_markers
+
+        def apply(markers):
+            self.project_station_markers = markers
+
+        return edit_station_markers(parent or self.root, self.project_station_markers, apply)
+
     def _snapshot_project(self, profile):
         interval = float(self.interval_var.get())
         if not math.isfinite(interval) or interval <= 0:
@@ -374,17 +385,19 @@ class AlignmentGUI:
             use_structures=has_structures, use_structure_settings=has_structures,
             titleblock=validate_titleblock_config(self.project_titleblock),
             horizontal_design=self.project_horizontal_design,
+            station_markers=self.project_station_markers,
         )
 
     def _confirm_project_replacement(self):
         source = self.dxf_path or (self._saved_project.profile if self._saved_project else None)
         try:
             if source is None:
-                unmodified = self.project_horizontal_design is None
+                unmodified = self.project_horizontal_design is None and not self.project_station_markers
             elif self._saved_project is None:
                 current = self._snapshot_project(source)
                 unmodified = (not current.curve_lengths and not current.segments
                               and current.horizontal_design is None
+                              and not current.station_markers
                               and current.metadata == METADATA_DEFAULTS and current.drawing == DRAWING_DEFAULTS
                               and current.structure_settings == self._default_structure_settings
                               and current.titleblock == validate_titleblock_config({}))
@@ -440,6 +453,7 @@ class AlignmentGUI:
             return
         self.project_titleblock = project.titleblock
         self.project_horizontal_design = project.horizontal_design
+        self.project_station_markers = project.station_markers
         self.interval_var.set(str(project.interval))
         self.auto_var.set(project.auto_watch)
         self.vc_lengths = project.curve_lengths.copy()
@@ -519,6 +533,7 @@ class AlignmentGUI:
             self._set_project_file(None, None)
             self.project_titleblock = validate_titleblock_config({})
             self.project_horizontal_design = None
+            self.project_station_markers = ()
             self.vc_lengths.clear()
             self.structure_editor.clear_for_new_project()
             for variables, defaults in ((self.project_metadata_vars, METADATA_DEFAULTS),
