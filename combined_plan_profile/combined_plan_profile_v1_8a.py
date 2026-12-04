@@ -11,7 +11,7 @@ from profile_presets.loader import load_preset, load_preset_file
 from profile_presets.runtime import to_drawing_preset
 from profile_presets.plan_annotation_style import plan_style_from_preset
 from profile_presets.station_marker_style import station_marker_style_from_preset
-from plan_geometry import measure_centerline, position_at, read_fl
+from plan_geometry import measure_centerline, position_and_tangent_at, read_fl
 from structure_label import LabelSettings, ProfileLabelStyle
 from profile_calculator import read_ground_points
 from dxf_reader import extract_profile
@@ -381,17 +381,22 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
         if sheet_markers:
             _, edges = make_plan_matchline_polygon(a, b, station_origin, fl_points, fl_distances,
                                                    transform, rect=plan_rect)
-            bottom, top = plan_rect[1], plan_rect[3]
+
+            def clip_marker_axis(start, finish):
+                return clip_to_plan_polygon(start, finish, edges, rect=plan_rect)
+
             for marker in sheet_markers:
                 sta = min(b, max(a, marker.sta))
-                xy = transform(position_at(sta - station_origin, fl_points, fl_distances))
-                if clip_to_plan_polygon(xy, xy, edges, rect=plan_rect) is None:
+                (x, y), (tx, ty) = position_and_tangent_at(sta - station_origin, fl_points, fl_distances)
+                xy = transform((x, y))
+                if clip_marker_axis(xy, xy) is None:
                     print(f'[정거장] {index}시트 평면 표시 범위 밖: {marker.name} (STA {marker.sta:g}m)', flush=True)
                     continue
-                ratio = (xy[1] - bottom) / (top - bottom)
-                bounds = tuple(x_bottom + ratio * (x_top - x_bottom) for x_bottom, x_top, _, _ in edges)
-                draw_station_marker(doc, marker, xy, style=marker_style, layer='PLAN_STATION_MARKER',
-                                    bounds=bounds, station_prefix=station_marker_prefix)
+                ahead = transform((x + tx, y + ty))
+                tangent = (ahead[0] - xy[0], ahead[1] - xy[1])
+                draw_station_marker(doc, marker, xy, tangent=tangent, style=marker_style,
+                                    layer='PLAN_STATION_MARKER', clip_axis=clip_marker_axis,
+                                    station_prefix=station_marker_prefix)
     return generate(template,plan,output_dir,station_origin=station_origin,
          start_sta=start,end_sta=end,sheet_length=sheet_length,
          horizontal_scale=horizontal_scale,vertical_scale=vertical_scale,

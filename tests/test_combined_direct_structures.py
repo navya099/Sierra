@@ -100,7 +100,7 @@ def test_combined_station_markers_follow_sheet_boundaries(tmp_path, project_plan
     preset = load_preset('cad', horizontal_scale, vertical_scale)
     dimensions = preset['layout']['annotations']['station_marker']
     if project_plan:
-        plan = HorizontalPlan(ezdxf.new(), {'ips': []}, 100.0, [(0, 0), (1800, 0)], 1.0)
+        plan = HorizontalPlan(ezdxf.new(), {'ips': []}, 100.0, [(0, 0), (350, 30), (870, -20), (1800, 0)], 1.0)
         source = None
         prefix = '서기(현)'
         dimensions.update(radius=17, line_before=55, line_after=170, name_height=21, station_height=12,
@@ -114,13 +114,13 @@ def test_combined_station_markers_follow_sheet_boundaries(tmp_path, project_plan
         start_sta=100, end_sta=1500, horizontal_plan=plan,
         structure_label_preset=custom, station_marker_prefix=prefix,
         station_markers=tuple(StationMarker(name, sta) for name, sta in (
-            ('시점역', 100), ('중간역', 450.125), ('경계역', 800), ('종점역', 1500), ('범위밖', 1501),
+            ('시점', 100), ('중간정거장', 450.125), ('경계', 800), ('종점', 1500), ('범위밖', 1501),
         )),
     )
 
     expected = [
-        [('시점역', '0km100.00'), ('중간역', '0km450.13')],
-        [('경계역', '0km800.00'), ('종점역', '1km500.00')],
+        [('시점정거장', '0km100.00'), ('중간정거장', '0km450.13')],
+        [('경계정거장', '0km800.00'), ('종점정거장', '1km500.00')],
     ]
     assert len(outputs) == len(expected)
     for (output, *_), labels in zip(outputs, expected):
@@ -144,25 +144,30 @@ def test_combined_station_markers_follow_sheet_boundaries(tmp_path, project_plan
                 segments.extend(zip(vertices, vertices[1:]))
             for i, (circle, axis, fill) in enumerate(zip(circles, lines, hatches)):
                 point = Vec2(circle.dxf.center)
-                x, y = point
+                start, end = Vec2(axis.dxf.start), Vec2(axis.dxf.end)
+                direction = (end - start).normalize()
+                side = Vec2(-direction.y, direction.x)
                 assert circle.dxf.radius == pytest.approx(dimensions['radius'])
-                assert axis.dxf.start.y == axis.dxf.end.y == pytest.approx(y)
-                assert axis.dxf.start.x <= x <= axis.dxf.end.x
+                assert is_point_on_line_2d(point, start, end, ray=False, abs_tol=1e-7)
+                assert direction.y > 0
                 assert fill.dxf.color == 1 and fill.dxf.solid_fill
                 boundary, = fill.paths
                 assert boundary.is_closed
-                assert boundary.vertices[0] == pytest.approx((x - circle.dxf.radius, y, 1))
-                assert boundary.vertices[1] == pytest.approx((x + circle.dxf.radius, y, 0))
+                assert boundary.vertices[0] == pytest.approx((*tuple(point - direction * circle.dxf.radius), 1))
+                assert boundary.vertices[1] == pytest.approx((*tuple(point + direction * circle.dxf.radius), 0))
                 name, station = texts[2*i:2*i+2]
                 assert name.dxf.height == pytest.approx(dimensions['name_height'])
                 assert station.dxf.height == pytest.approx(dimensions['station_height'])
-                name_xy, station_xy = name.get_placement()[1], station.get_placement()[1]
-                assert abs(name_xy.x - x) == pytest.approx(dimensions['text_offset'])
-                assert name_xy.x == pytest.approx(station_xy.x)
-                assert name_xy.y - y == pytest.approx(dimensions['name_offset'])
-                assert y - station_xy.y == pytest.approx(dimensions['station_offset'])
-                assert any(is_point_on_line_2d(point, a, b, ray=False, abs_tol=1e-7) for a, b in segments)
-            if labels[0][0] == '시점역':
-                assert lines[1].dxf.end.x - lines[1].dxf.start.x == pytest.approx(
+                for label, offset in ((name, dimensions['name_offset']), (station, -dimensions['station_offset'])):
+                    assert label.dxf.rotation == pytest.approx(direction.angle_deg)
+                    shift = Vec2(label.get_placement()[1]) - point
+                    assert shift.dot(direction) == pytest.approx(dimensions['text_offset'])
+                    assert shift.dot(side) == pytest.approx(offset)
+                assert any(is_point_on_line_2d(point, a, b, ray=False, abs_tol=1e-7)
+                           and abs(direction.dot((b - a).normalize())) < 1e-7 for a, b in segments)
+            if layer == 'PLAN_STATION_MARKER' and labels[0][0] == '시점정거장':
+                assert Vec2(lines[1].dxf.start).distance(lines[1].dxf.end) == pytest.approx(
                     dimensions['line_before'] + dimensions['line_after']
                 )
+                if project_plan:
+                    assert texts[2].dxf.rotation != pytest.approx(90)

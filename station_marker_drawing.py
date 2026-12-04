@@ -1,5 +1,6 @@
 """Draw a station callout at the centre point of an alignment."""
 from ezdxf.enums import TextEntityAlignment
+from ezdxf.math import Vec2
 
 from structure_label import station_label
 
@@ -10,30 +11,38 @@ def markers_on_sheet(markers, start, end, *, last_sheet):
     return tuple(marker for marker in markers if start - tolerance <= marker.sta < stop)
 
 
-def draw_station_marker(doc, marker, point, *, style, layer, bounds, station_prefix):
+def draw_station_marker(doc, marker, point, *, tangent, style, layer, clip_axis, station_prefix):
     msp = doc.modelspace()
     if layer not in doc.layers:
         doc.layers.new(layer, dxfattribs={'color': 1})
     if 'KOREAN' not in doc.styles:
         doc.styles.new('KOREAN', dxfattribs={'font': 'malgun.ttf'})
 
-    x, y = point
+    center = Vec2(point)
+    tangent = Vec2(tangent).normalize()
+    axis = Vec2(-tangent.y, tangent.x)
+    # Keep the label reading toward the top of the sheet.
+    if axis.y < 0 or (axis.y == 0 and axis.x < 0):
+        axis = -axis
+    name_side = Vec2(-axis.y, axis.x)
     radius = style.radius
-    left, right = bounds
-    to_right = right - x >= x - left
-    before, after = (style.line_before, style.line_after) if to_right else (style.line_after, style.line_before)
     attribs = {'layer': layer, 'color': 1}
-    msp.add_line((max(left, x - before), y), (min(right, x + after), y), dxfattribs=attribs)
+    segment = clip_axis(center - axis * style.line_before, center + axis * style.line_after)
+    if segment is not None and not Vec2(segment[0]).isclose(segment[1]):
+        msp.add_line(*segment, dxfattribs=attribs)
     msp.add_circle(point, radius, dxfattribs=attribs)
     hatch = msp.add_hatch(color=1, dxfattribs={'layer': layer})
-    # The positive bulge from the left endpoint to the right traces the lower half.
-    hatch.paths.add_polyline_path([(x - radius, y, 1.0), (x + radius, y, 0.0)], is_closed=True)
+    start = center - axis * radius
+    end = center + axis * radius
+    hatch.paths.add_polyline_path([(start.x, start.y, 1.0), (end.x, end.y, 0.0)], is_closed=True)
 
-    text_x = x + (style.text_offset if to_right else -style.text_offset)
-    align = TextEntityAlignment.LEFT if to_right else TextEntityAlignment.RIGHT
-    for label, height, baseline in (
-        (marker.name, style.name_height, y + style.name_offset),
-        (station_label(marker.sta, station_prefix), style.station_height, y - style.station_offset),
+    name = marker.name if marker.name.endswith('정거장') else f'{marker.name}정거장'
+    baseline = center + axis * style.text_offset
+    for label, height, offset in (
+        (name, style.name_height, style.name_offset),
+        (station_label(marker.sta, station_prefix), style.station_height, -style.station_offset),
     ):
-        text = msp.add_text(label, dxfattribs=attribs | {'height': height, 'style': 'KOREAN'})
-        text.set_placement((text_x, baseline), align=align)
+        text = msp.add_text(label, dxfattribs=attribs | {
+            'height': height, 'style': 'KOREAN', 'rotation': axis.angle_deg % 360,
+        })
+        text.set_placement(baseline + name_side * offset, align=TextEntityAlignment.LEFT)
