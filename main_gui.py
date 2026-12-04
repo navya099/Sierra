@@ -5,6 +5,7 @@ The design DXF is created once and subsequently treated as read-only by Python.
 """
 from __future__ import annotations
 
+import csv
 import math
 import os
 import queue
@@ -18,7 +19,7 @@ from tkinter import filedialog, messagebox, ttk
 
 import ezdxf
 
-from dxf_watcher import DXFWatcher
+from dxf_watcher import DXFWatcher, atomic_csv_write
 from profile_scale import ProfileScale
 from profile_drawing import DrawingOptions, create_profile_drawing, options_with_preset
 from final_plan_vip import create_final_plan
@@ -35,6 +36,7 @@ except ImportError:
 
 
 APP_VERSION = "v12.8-S2.5-U15-SHARED-STATIONS1"
+VC_EDIT_HINT = '내부 VIP의 L(m) 셀을 더블클릭하거나 F2를 누르세요. Enter로 적용, Esc로 취소 (0은 종곡선 없음).'
 
 def parse_ground_txt(path: Path) -> list[tuple[float, float]]:
     points = []
@@ -90,6 +92,9 @@ class AlignmentGUI:
         self.last_stations = []
         self.vc_lengths = {}  # station (m) -> full vertical-curve length (m)
         self.vc_alignment = None
+        self._vc_editor = None
+        self._vc_edit_row = None
+        self.vc_edit_status = tk.StringVar(value=VC_EDIT_HINT)
         self.events: queue.Queue = queue.Queue()
         self.stop_event: threading.Event | None = None
         self.worker: threading.Thread | None = None
@@ -177,7 +182,7 @@ class AlignmentGUI:
         tabs.add(vip_frame, text='VIP 분석')
         tabs.add(station_frame, text='증분측점 계산')
         tabs.add(log_frame, text='실행 로그')
-        tabs.add(vc_frame, text='종곡선 설계 (시험)')
+        tabs.add(vc_frame, text='종곡선 설계')
         structure_frame = ttk.Frame(tabs)
         tabs.add(structure_frame, text='구조물 관리')
         self.structure_editor = StructureEditor(structure_frame, self._structure_context, self._log)
@@ -242,18 +247,16 @@ class AlignmentGUI:
         self.station_tree = self._make_tree(station_frame, ['STA', '지반고', '계획고', '표고차', '구배(‰)', '구분'])
         vc_controls = ttk.Frame(vc_frame)
         vc_controls.pack(fill='x', pady=5)
-        ttk.Label(vc_controls, text='선택 VIP 종곡선 길이 L (m)').pack(side='left', padx=5)
-        self.vc_length_var = tk.StringVar(value='0')
-        ttk.Entry(vc_controls, textvariable=self.vc_length_var, width=12).pack(side='left', padx=5)
-        ttk.Button(vc_controls, text='길이 적용', command=self.apply_vc_length).pack(side='left', padx=5)
-        ttk.Button(vc_controls, text='종곡선 계산', command=self.rebuild_vertical_curves).pack(side='left', padx=5)
+        ttk.Button(vc_controls, text='VIP 목록 CSV 저장', command=self.export_vip_curve_csv).pack(side='left', padx=5)
         ttk.Button(vc_controls, text='계산 결과 CSV 저장', command=self.export_vc_csv).pack(side='left', padx=5)
-        self.vc_draw_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(vc_frame, text='종평면도 DXF에 종곡선 적용 (시험 · 기본 OFF)',
-                        variable=self.vc_draw_var).pack(anchor='w', padx=5)
-        ttk.Label(vc_frame, text='내부 VIP 선택 후 L 입력 (0은 종곡선 없음). 체크 시 종평면도 계획선과 계획고 밴드에 반영됩니다.').pack(fill='x', padx=5)
-        self.vc_tree = self._make_tree(vc_frame, ['VIP', 'STA', '접선교점 EL', 'L(m)', 'PVC', 'PVT', '종곡선 중심 EL', '중심 차이(m)'])
-        self.vc_tree.bind('<<TreeviewSelect>>', self._on_vc_select)
+        ttk.Label(vc_frame, textvariable=self.vc_edit_status).pack(fill='x', padx=5)
+        self.vc_tree = self._make_tree(
+            vc_frame, ['VIP', 'STA', '접선교점 EL', 'L(m)', 'PVC', 'PVT', '종곡선 중심 EL', '중심 차이(m)'],
+            on_scroll=self._position_vc_editor,
+        )
+        self.vc_tree.bind('<Double-1>', self._edit_vc_cell)
+        self.vc_tree.bind('<F2>', lambda event: self._edit_vc_length(self.vc_tree.focus()))
+        self.vc_tree.bind('<Configure>', self._position_vc_editor)
         self.log_text = tk.Text(log_frame, wrap='word', height=12, state='disabled', font=('Consolas', 10))
         log_scroll = ttk.Scrollbar(log_frame, command=self.log_text.yview)
         self.log_text.configure(yscrollcommand=log_scroll.set)
@@ -281,7 +284,7 @@ class AlignmentGUI:
             self._log('tkinterdnd2가 없어 드래그 앤 드롭은 비활성화되었습니다. 파일 선택은 가능합니다.')
 
     @staticmethod
-    def _make_tree(parent, columns):
+    def _make_tree(parent, columns, on_scroll=None):
         wrapper = ttk.Frame(parent)
         wrapper.pack(fill='both', expand=True)
         tree = ttk.Treeview(wrapper, columns=columns, show='headings', selectmode='browse')
@@ -291,6 +294,12 @@ class AlignmentGUI:
         ybar = ttk.Scrollbar(wrapper, orient='vertical', command=tree.yview)
         xbar = ttk.Scrollbar(wrapper, orient='horizontal', command=tree.xview)
         tree.configure(yscrollcommand=ybar.set, xscrollcommand=xbar.set)
+        if on_scroll is not None:
+            def update_scrollbar(scrollbar, first, last):
+                scrollbar.set(first, last)
+                on_scroll()
+            tree.configure(yscrollcommand=lambda first, last: update_scrollbar(ybar, first, last),
+                           xscrollcommand=lambda first, last: update_scrollbar(xbar, first, last))
         tree.grid(row=0, column=0, sticky='nsew')
         ybar.grid(row=0, column=1, sticky='ns')
         xbar.grid(row=1, column=0, sticky='ew')
@@ -458,6 +467,7 @@ class AlignmentGUI:
         self.root.after(100, self._drain_events)
 
     def _clear_results(self):
+        self._close_vc_editor()
         for tree in (self.vip_tree, self.station_tree):
             tree.delete(*tree.get_children())
         self.last_vips = []
@@ -489,39 +499,103 @@ class AlignmentGUI:
         self._refresh_vc_table()
         self._log(f'분석 완료: VIP {max(0,len(vips)-2)}개, 측점 {len(stations)}개 / CSV 갱신')
 
-    def _on_vc_select(self, _event=None):
-        selected = self.vc_tree.selection()
-        if selected:
-            index = int(selected[0])
-            if 0 < index < len(self.last_vips) - 1:
-                self.vc_length_var.set(f'{self.vc_lengths.get(self.last_vips[index].sta, 0):g}')
+    def _edit_vc_cell(self, event):
+        tree = self.vc_tree
+        if tree.identify_region(event.x, event.y) == 'cell' and tree.identify_column(event.x) == '#4':
+            return self._edit_vc_length(tree.identify_row(event.y))
 
-    def apply_vc_length(self):
-        selected = self.vc_tree.selection()
-        if not selected:
-            messagebox.showinfo('종곡선', '먼저 내부 VIP 행을 선택하세요.')
+    def _edit_vc_length(self, row):
+        if not row:
             return
-        index = int(selected[0])
+        index = int(row)
         if not 0 < index < len(self.last_vips) - 1:
-            messagebox.showwarning('종곡선', 'BP/EP에는 종곡선을 지정할 수 없습니다.')
+            self.vc_edit_status.set('BP/EP에는 종곡선 길이를 지정할 수 없습니다.')
+            return 'break'
+        if not self._commit_vc_edit():
+            self._vc_editor.focus_set()
+            return 'break'
+        tree = self.vc_tree
+        tree.selection_set(row)
+        tree.focus(row)
+        tree.see(row)
+        tree.update_idletasks()
+        if not tree.bbox(row, 'L(m)'):
+            return 'break'
+        editor = ttk.Entry(tree, justify='center')
+        editor.insert(0, str(self.vc_lengths.get(self.last_vips[index].sta, 0)))
+        editor.selection_range(0, 'end')
+        self._vc_editor, self._vc_edit_row = editor, row
+        self.vc_edit_status.set(VC_EDIT_HINT)
+        self._position_vc_editor()
+        editor.focus_set()
+        editor.bind('<Return>', self._confirm_vc_edit)
+        editor.bind('<Escape>', self._cancel_vc_edit)
+        editor.bind('<FocusOut>', lambda event: self._commit_vc_edit())
+        return 'break'
+
+    def _position_vc_editor(self, _event=None):
+        if self._vc_editor is None:
             return
+        bbox = self.vc_tree.bbox(self._vc_edit_row, 'L(m)')
+        if bbox:
+            x, y, width, height = bbox
+            self._vc_editor.place(x=x, y=y, width=width, height=height)
+        else:
+            self._vc_editor.place_forget()
+
+    def _close_vc_editor(self):
+        editor = self._vc_editor
+        self._vc_editor, self._vc_edit_row = None, None
+        if editor is not None:
+            editor.destroy()
+        self.vc_edit_status.set(VC_EDIT_HINT)
+
+    def _confirm_vc_edit(self, _event):
+        if self._commit_vc_edit():
+            self.vc_tree.focus_set()
+        return 'break'
+
+    def _cancel_vc_edit(self, _event):
+        self._close_vc_editor()
+        self.vc_tree.focus_set()
+        return 'break'
+
+    def _commit_vc_edit(self):
+        if self._vc_editor is None:
+            return True
+        index = int(self._vc_edit_row)
         try:
-            length = float(self.vc_length_var.get())
+            try:
+                length = float(self._vc_editor.get())
+            except ValueError:
+                raise ValueError('L은 0 이상의 유한한 숫자여야 합니다.') from None
             if not math.isfinite(length) or length < 0:
-                raise ValueError('L은 0 이상의 유한한 값이어야 합니다.')
+                raise ValueError('L은 0 이상의 유한한 숫자여야 합니다.')
             lengths = dict(self.vc_lengths)
             sta = self.last_vips[index].sta
             if length == 0:
                 lengths.pop(sta, None)
             else:
                 lengths[sta] = length
-            self._make_vc_alignment(lengths)  # validate before committing
-        except (ValueError, TypeError) as exc:
-            messagebox.showerror('종곡선 길이 오류', str(exc))
-            return
+                self._make_vc_alignment(lengths)
+        except ValueError as exc:
+            self.vc_edit_status.set(str(exc))
+            return False
         self.vc_lengths = lengths
+        self._close_vc_editor()
         self._refresh_vc_table(select_index=index)
         self._log(f'종곡선 길이 적용: VIP {index}, STA {sta:.3f}, L={length:g}m')
+        return True
+
+    def vertical_curve_lengths_for(self, profile):
+        """Snapshot the active project curves for the combined drawing worker."""
+        if not self._commit_vc_edit():
+            raise ValueError(self.vc_edit_status.get())
+        if not self.vc_lengths:
+            return {}
+        if Path(profile).resolve() != self.dxf_path:
+            raise ValueError('이 종단 DXF의 종곡선을 적용하려면 먼저 메인 화면에서 해당 DXF를 불러오세요.')
+        return {c.vip_sta: c.length for c in self._make_vc_alignment(self.vc_lengths).curves}
 
     def _structure_context(self):
         # Always rebuild from live VIP curve lengths, not a stale cached alignment.
@@ -545,29 +619,60 @@ class AlignmentGUI:
         try:
             alignment = self._make_vc_alignment(self.vc_lengths)
         except ValueError as exc:
+            self.vc_edit_status.set(str(exc))
             self._log(f'종곡선 재계산 오류: {exc}')
-            return
+            alignment = None
         self.vc_alignment = alignment
-        curves = {c.vip_index: c for c in alignment.curves}
+        curves = {c.vip_index: c for c in alignment.curves} if alignment else {}
         for i, p in enumerate(self.last_vips):
             curve = curves.get(i)
             center = curve.evaluate(p.sta)[0] if curve else p.elevation
             row = (p.kind, f'{p.sta:.3f}', f'{p.elevation:.3f}',
-                   f'{curve.length:g}' if curve else '0',
+                   f'{self.vc_lengths.get(p.sta, 0):g}',
                    f'{curve.pvc_sta:.3f}' if curve else '—',
                    f'{curve.pvt_sta:.3f}' if curve else '—',
                    f'{center:.3f}', f'{center - p.elevation:+.3f}')
             self.vc_tree.insert('', 'end', iid=str(i), values=row)
         if select_index is not None:
             self.vc_tree.selection_set(str(select_index))
+            self.vc_tree.focus(str(select_index))
             self.vc_tree.see(str(select_index))
 
-    def rebuild_vertical_curves(self):
-        self._refresh_vc_table()
-        if self.vc_alignment is not None:
-            self._log(f'종곡선 계산 완료: {len(self.vc_alignment.curves)}개')
+    def export_vip_curve_csv(self):
+        if not self._commit_vc_edit():
+            messagebox.showerror('종곡선 길이 오류', self.vc_edit_status.get())
+            return
+        if self.vc_alignment is None:
+            messagebox.showwarning('종곡선', '먼저 종단 분석과 종곡선 길이를 확인하세요.')
+            return
+        lengths = {c.vip_index: c.length for c in self.vc_alignment.curves}
+        rows = [(p.sta, p.elevation, lengths.get(i, 0)) for i, p in enumerate(self.last_vips)]
+        path = filedialog.asksaveasfilename(title='VIP 목록 CSV', defaultextension='.csv',
+                                            initialfile='vertical_curve_vips.csv',
+                                            filetypes=[('CSV 파일', '*.csv')])
+        if not path:
+            return
+        destination = Path(path)
+        if destination.resolve() == self.dxf_path:
+            messagebox.showerror('CSV 저장 실패', '입력 DXF와 다른 파일을 선택하세요.')
+            return
+
+        def write_csv(data, filename):
+            with open(filename, 'w', newline='', encoding='utf-8-sig') as stream:
+                writer = csv.writer(stream)
+                writer.writerow(['VIP_STA', 'VIP_EL', 'L'])
+                writer.writerows(data)
+
+        try:
+            atomic_csv_write(rows, destination, write_csv)
+            self._log(f'VIP 목록 CSV 저장: {destination}')
+        except OSError as exc:
+            messagebox.showerror('CSV 저장 실패', str(exc))
 
     def export_vc_csv(self):
+        if not self._commit_vc_edit():
+            messagebox.showerror('종곡선 길이 오류', self.vc_edit_status.get())
+            return
         if self.vc_alignment is None:
             messagebox.showwarning('종곡선', '종곡선 계산 결과가 없습니다.')
             return
@@ -576,7 +681,6 @@ class AlignmentGUI:
                                             filetypes=[('CSV 파일', '*.csv')])
         if not path:
             return
-        import csv
         try:
             with open(path, 'w', newline='', encoding='utf-8-sig') as file:
                 writer = csv.writer(file)
@@ -801,25 +905,23 @@ class AlignmentGUI:
                 '다음 결과 파일을 덮어쓰시겠습니까?\n' + '\n'.join(existing) +
                 '\n\nCAD에서 파일을 닫은 뒤 진행하세요.'):
             return
+        if export_profile and not self._commit_vc_edit():
+            messagebox.showerror('종곡선 출력 설정 오류', self.vc_edit_status.get())
+            return
+        vc_lengths_by_index = {}
+        try:
+            if export_profile and self.vc_lengths:
+                curves = self._make_vc_alignment(self.vc_lengths).curves
+                vc_lengths_by_index = {c.vip_index: c.length for c in curves}
+        except ValueError as exc:
+            messagebox.showerror('종곡선 출력 설정 오류', str(exc))
+            return
         self.exporting = True
         self.export_button.configure(state='disabled')
         self.status_var.set('도면 출력 중')
         self._log('DXF 출력 시작: ' + ', '.join(str(t) for t in targets))
         generation = self.generation
-        # Snapshot the final analyzed VIP data so both outputs share the same design state.
         vips = tuple(self.last_vips)
-        apply_vc = bool(self.vc_draw_var.get()) and export_profile
-        try:
-            vc_lengths_by_index = ({i: self.vc_lengths[p.sta]
-                                    for i, p in enumerate(vips) if p.sta in self.vc_lengths
-                                    and self.vc_lengths[p.sta] > 0} if apply_vc else {})
-            if vc_lengths_by_index:
-                VerticalAlignment([(p.sta, p.elevation) for p in vips], vc_lengths_by_index)
-        except ValueError as exc:
-            self.exporting = False
-            self.export_button.configure(state='normal')
-            messagebox.showerror('종곡선 출력 설정 오류', str(exc))
-            return
         try:
             girder_settings = self.structure_editor.girder_settings() if export_profile else None
             pier_settings = self.structure_editor.pier_settings() if export_profile else None
@@ -930,11 +1032,12 @@ class AlignmentGUI:
             '2. CAD 종단 설계\nGROUND_PROFILE은 지반고입니다.\n'
             'PLAN_PROFILE 레이어에 열린 LWPOLYLINE 1개를 그립니다.\n'
             '모든 설계 좌표는 1:1 (X=측점 m, Y=표고 m)입니다.\n'
-            '호(bulge) 및 종곡선 계산은 아직 지원하지 않습니다.\n\n'
+            '계획 종단 폴리라인의 호(bulge)는 지원하지 않습니다.\n\n'
             '3. 자동 계산\nCAD에서 DXF를 저장하면 VIP와 증분측점별 표고차를 계산하고 CSV를 갱신합니다.\n\n'
             '4. 도면 출력\n분석 완료 후 도면 출력 (DXF)을 눌러 최종 종단면도를 생성합니다.\n'
             '지반선, 계획선, 20m/200m 그리드, VIP 표기, 구배·거리, 하단 밴드를 포함합니다.\n'
-            '출력 옵션에서 수직 축척(기본 1:400)을 설정할 수 있습니다. 도면 분할과 종곡선 종거값은 추후 지원합니다.\n'
+            '종곡선 설계 탭에서 내부 VIP의 L(m) 셀을 더블클릭해 길이를 편집할 수 있습니다.\n'
+            '입력한 종곡선은 종단면도와 종평면도 DXF에 자동 적용됩니다. VIP 목록 CSV는 해당 탭에서 저장하세요.\n'
             'converted_dxf.dxf는 항상 읽기 전용으로 취급합니다.'
         )
         text = tk.Text(win, wrap='word', padx=15, pady=12, font=('맑은 고딕', 10))

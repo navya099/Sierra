@@ -49,7 +49,6 @@ class CombinedPlanProfileWindow(tk.Toplevel):
             'left_direction': tk.StringVar(value='서울쪽'),
             'right_direction': tk.StringVar(value='부산쪽'),
         }
-        self.use_vc = tk.BooleanVar(value=bool(getattr(owner, 'vc_lengths', {})))
         editor = getattr(owner, 'structure_editor', None)
         self.use_structures = tk.BooleanVar(value=bool(getattr(editor, 'segments', [])))
         self.use_structure_settings = tk.BooleanVar(value=bool(getattr(editor, 'segments', [])))
@@ -93,7 +92,6 @@ class CombinedPlanProfileWindow(tk.Toplevel):
             ttk.Entry(options, textvariable=self.vars[key], width=20).grid(row=r, column=c+1, sticky='ew', padx=(6, 12))
         options.columnconfigure(1, weight=1)
         options.columnconfigure(3, weight=1)
-        ttk.Checkbutton(container, text='현재 GUI 종곡선 설정 적용 (측점 JSON)', variable=self.use_vc).pack(anchor='w', pady=3)
         ttk.Checkbutton(container, text='현재 구조물 편집기 목록 자동 적용 (수동 CSV보다 우선)', variable=self.use_structures).pack(anchor='w', pady=3)
         ttk.Checkbutton(container, text='현재 구조물 편집기 상세 설정 자동 적용 (수동 JSON보다 우선)', variable=self.use_structure_settings).pack(anchor='w', pady=3)
         actions = ttk.Frame(container)
@@ -153,16 +151,7 @@ class CombinedPlanProfileWindow(tk.Toplevel):
             from profile_presets.loader import load_preset_file
             load_preset_file(values['structure_label_preset'], expected_mode='cad',
                              expected_scales=(float(values['horizontal_scale']), float(values['vertical_scale'])))
-        vc = {}
-        if self.use_vc.get():
-            if self.owner is None:
-                raise ValueError('종곡선 정보를 제공할 메인 GUI가 없습니다.')
-            for sta, length in dict(getattr(self.owner, 'vc_lengths', {})).items():
-                a, b = float(sta), float(length)
-                if not math.isfinite(a) or not math.isfinite(b) or b < 0:
-                    raise ValueError('종곡선 측점/길이 값이 올바르지 않습니다.')
-                if b > 0:
-                    vc[str(a)] = b
+        vc = self.owner.vertical_curve_lengths_for(values['profile']) if self.owner else {}
         segments = None
         if self.use_structures.get():
             editor = getattr(self.owner, 'structure_editor', None)
