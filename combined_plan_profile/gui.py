@@ -146,6 +146,9 @@ class DrawingOutputWindow(tk.Toplevel):
 
     def _build_combined(self):
         tab = self.combined_tab
+        if self.owner is not None:
+            ttk.Button(tab, text='정거장 위치', command=lambda: self.owner.edit_station_markers(
+                parent=self)).pack(anchor='w', pady=(0, 4))
         paths = ttk.Frame(tab)
         paths.pack(fill='x')
         self._path_rows(paths, [
@@ -313,7 +316,16 @@ class DrawingOutputWindow(tk.Toplevel):
             raise ValueError('출력 파일이 종단선형 원본과 충돌합니다. 다른 출력 폴더를 선택하세요.')
         vc = self.owner.vertical_curve_lengths_for(values['profile']) if self.owner else {}
         values['titleblock'] = validate_titleblock_config(getattr(self.owner, 'project_titleblock', {}))
+        values['station_markers'] = getattr(self.owner, 'project_station_markers', ())
+        active_profile = getattr(self.owner, 'dxf_path', None)
+        if values['station_markers'] and active_profile is not None and profile != active_profile:
+            raise ValueError('정거장을 적용할 종단 DXF를 메인 화면에서 먼저 불러오세요.')
         segments, profile_settings, plan_settings = self._structure_inputs(profile)
+        values['station_marker_prefix'] = None
+        if values['station_markers'] and profile_settings is None:
+            editor = getattr(self.owner, 'structure_editor', None)
+            if editor is not None:
+                values['station_marker_prefix'] = editor.label_settings().station_prefix
         return values, vc, segments, profile_settings, plan_settings
 
     def _structure_inputs(self, profile):
@@ -359,6 +371,7 @@ class DrawingOutputWindow(tk.Toplevel):
                 f"시트 길이 {values['sheet_length']}m · 구조물 {len(segments)}개 · 종곡선 {len(vc)}개"
             )
             self._append(f"도면 제목 · {values['titleblock']['drawing_title']}")
+            self._append(f"등록 정거장 · {len(values['station_markers'])}개")
             self._append(f"출력 폴더 · {values['output_dir']}")
         except (ValueError, OSError, TypeError, ezdxf.DXFError) as exc:
             messagebox.showerror('입력 오류', str(exc), parent=self)
@@ -429,6 +442,8 @@ class DrawingOutputWindow(tk.Toplevel):
             for output, start, end, _ in build(
                 template=values['template'] or Path(__file__).with_name('도각.dxf'),
                 plan=values['plan'], profile=values['profile'], output_dir=values['output_dir'],
+                station_markers=values['station_markers'],
+                station_marker_prefix=values['station_marker_prefix'],
                 sheet_length=float(values['sheet_length']), horizontal_scale=float(values['horizontal_scale']),
                 vertical_scale=float(values['vertical_scale']), station_origin=float(values['station_origin'] or 0),
                 start_sta=float(values['start_sta']) if values['start_sta'] else None,

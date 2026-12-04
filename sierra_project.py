@@ -9,6 +9,7 @@ from pathlib import Path
 import tempfile
 
 from combined_plan_profile.titleblock_attributes_v1_9a import load_titleblock_config, validate_titleblock_config
+from station_markers import StationMarker, load_station_markers
 from structure_engine import StructureSegment
 
 
@@ -47,6 +48,7 @@ class SierraProject:
     use_structures: bool
     use_structure_settings: bool
     titleblock: dict = field(default_factory=lambda: validate_titleblock_config({}))
+    station_markers: tuple[StationMarker, ...] = ()
 
 
 def _number(value, label, *, positive=False):
@@ -188,6 +190,7 @@ def load_project(path: Path, *, on_warning=None) -> SierraProject:
         use_structures=_bool(data, 'use_structures'),
         use_structure_settings=_bool(data, 'use_structure_settings'),
         titleblock=titleblock,
+        station_markers=load_station_markers(data.get('station_markers', [])),
     )
 
 

@@ -10,10 +10,13 @@ from profile_transform import DrawingMode
 from profile_presets.loader import load_preset, load_preset_file
 from profile_presets.runtime import to_drawing_preset
 from profile_presets.plan_annotation_style import plan_style_from_preset
-from structure_label import ProfileLabelStyle
+from profile_presets.station_marker_style import station_marker_style_from_preset
+from plan_geometry import position_and_tangent_at
+from structure_label import LabelSettings, ProfileLabelStyle
 from profile_calculator import read_ground_points
 from dxf_reader import extract_profile
-from .combined_plan_profile_v1_7_core import generate, read_alignment
+from .combined_plan_profile_v1_7_core import clip_to_plan_polygon, generate, make_plan_matchline_polygon, read_alignment
+from station_marker_drawing import draw_station_marker, markers_on_sheet
 from .plan_entities_v1_7 import render_plan_entities, DEFAULT_LAYERS, _station_of_point
 from .plan_ip_lines_v1_8a import render_ip_lines
 from .plan_ip_labels_v1_8b import render_ip_labels
@@ -147,7 +150,8 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
           structure_label_preset=None,
           audit_mode='file',
           audit_debug=False, *, structures=None, profile_structure_settings=None,
-          plan_structure_settings=None, vertical_curve_station_lengths=None, titleblock_config=None):
+          plan_structure_settings=None, vertical_curve_station_lengths=None, titleblock_config=None,
+          station_markers=(), station_marker_prefix=None):
     """Build combined sheets from CLI files or in-memory design inputs."""
     if titleblock_config is not None and titleblock_config_path is not None:
         raise ValueError('도각 설정은 파일 또는 메모리 중 하나만 지정하세요.')
@@ -165,6 +169,8 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
     if structures:
         structure_kwargs = (load_drawing_settings(structure_settings_json) if profile_structure_settings is None
                             else dict(profile_structure_settings))
+    if station_markers and station_marker_prefix is None:
+        station_marker_prefix = (structure_kwargs.get('label_settings') or LabelSettings()).station_prefix
     # G1-2D-3: import ONLY the S3-D9 structure annotation style.
     # Never replace combined-sheet origins, band heights, datum or plot limits.
     # REG2-2-C: Load CAD preset and plan annotation style independently of structures.
@@ -181,6 +187,7 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
         sheet_length,
     )
     plan_annotation_style = plan_style_from_preset(source_preset)
+    marker_style = station_marker_style_from_preset(source_preset, horizontal_scale) if station_markers else None
 
     #REG2-R3-B2-3
     sheet_annotation_style = sheet_style_from_preset(source_preset)
@@ -269,6 +276,8 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
             alignment_data=alignment_data,
             profile_ground_points=ground, # P4-A
             profile_vip=vip,
+            station_markers=markers_on_sheet(station_markers, a, b, last_sheet=b == end),
+            station_marker_prefix=station_marker_prefix,
             **structure_kwargs,
         )
 
@@ -357,6 +366,23 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
                 a, b, station_origin, fl_points, fl_distances,
                 plan_rect=plan_rect,
             )
+
+        sheet_markers = markers_on_sheet(station_markers, a, b, last_sheet=b == end)
+        if sheet_markers:
+            _, edges = make_plan_matchline_polygon(a, b, station_origin, fl_points, fl_distances,
+                                                   transform, rect=plan_rect)
+
+            for marker in sheet_markers:
+                sta = min(b, max(a, marker.sta))
+                (x, y), (tx, ty) = position_and_tangent_at(sta - station_origin, fl_points, fl_distances)
+                xy = transform((x, y))
+                if clip_to_plan_polygon(xy, xy, edges, rect=plan_rect) is None:
+                    print(f'[정거장] {index}시트 평면 표시 범위 밖: {marker.name} (STA {marker.sta:g}m)', flush=True)
+                    continue
+                ahead = transform((x + tx, y + ty))
+                normal = (xy[1] - ahead[1], ahead[0] - xy[0])
+                draw_station_marker(doc, marker, xy, axis=normal, style=marker_style,
+                                    layer='PLAN_STATION_MARKER', station_prefix=station_marker_prefix)
     return generate(template,plan,output_dir,station_origin=station_origin,
          start_sta=start,end_sta=end,sheet_length=sheet_length,
          horizontal_scale=horizontal_scale,vertical_scale=vertical_scale,

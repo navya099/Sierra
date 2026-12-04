@@ -21,6 +21,8 @@ from profile_presets.runtime import to_drawing_preset
 from profile_transform import ProfileTransform, DrawingMode
 from profile_datum import DatumConfig, DatumSegment, plan_datum_segments
 from alignment_band import draw_alignment_band
+from station_marker_drawing import draw_station_marker
+from profile_presets.station_marker_style import station_marker_style_from_preset
 from bridge_girder import GirderSettings, draw_bridge_girders
 from bridge_abutment import draw_profile_abutments
 from bridge_pier import PierSettings, draw_profile_piers
@@ -134,11 +136,14 @@ def create_profile_drawing(source_dxf: str | Path, output_dxf: str | Path,
                            structure_label_style: ProfileLabelStyle | None = None,
                            alignment_data: dict | None = None,
                            profile_ground_points=None,
-                           profile_vip=None) -> dict:
+                           profile_vip=None,
+                           station_markers=(),
+                           station_marker_prefix=None) -> dict:
 
     """Build final_result.dxf without ever modifying the source drawing."""
     options = options or DrawingOptions()
     preset = options.layout_preset
+    marker_style = station_marker_style_from_preset(preset, options.horizontal_scale) if station_markers else None
 
     # REG2-R5-A-2-3: Read the v2 style before legacy translation.
     elevation_pole_style = (
@@ -1007,6 +1012,20 @@ def create_profile_drawing(source_dxf: str | Path, output_dxf: str | Path,
         for entity in list(msp):
             if entity.dxf.layer in hidden_layers:
                 msp.delete_entity(entity)
+
+    if station_markers:
+        marker_prefix = station_marker_prefix
+        if marker_prefix is None:
+            marker_prefix = (label_settings or LabelSettings()).station_prefix
+
+        for marker in station_markers:
+            sta = min(end, max(start, marker.sta))
+            x = display_sta(sta)
+            elevation, _ = rendered_plan.at(sta)
+            y = display_el(elevation, datum_at(sta))
+            draw_station_marker(doc, marker, (x, y), axis=(0, 1), style=marker_style,
+                                layer='PROFILE_STATION_MARKER',
+                                station_prefix=marker_prefix)
 
     if target_doc is None:
         output.parent.mkdir(parents=True, exist_ok=True)

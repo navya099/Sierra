@@ -1,12 +1,18 @@
+import json
 from pathlib import Path
 
 import ezdxf
+from ezdxf.lldxf.encoding import decode_dxf_unicode
+from ezdxf.math import Vec2, is_point_on_line_2d
+import pytest
 
 from bridge_girder import GirderSettings
 from bridge_plan import BridgePlanSection
 from bridge_plan_pier import PlanPierSettings
 from combined_plan_profile.combined_plan_profile_v1_8a import build
 from combined_plan_profile.plan_structure_renderer_b9 import PlanStructureSettings
+from profile_presets.loader import load_preset
+from station_markers import StationMarker
 from structure_engine import StructureSegment
 from structure_label import LabelSettings
 from tunnel_profile import TunnelSettings
@@ -52,3 +58,84 @@ def test_combined_build_draws_in_memory_structures_and_curves(tmp_path, monkeypa
     assert {'BRIDGE_GIRDER_PLAN', 'TUNNEL_BODY', 'TUNNEL_OUTER_PLAN', 'VERTICAL_CURVE_ORDINATE_TEXT'} <= layers
     assert not {'TUNNEL_PORTAL', 'TUNNEL_PORTAL_PLAN', 'STRUCTURE_LABEL_PLAN'} & layers
     assert list(tmp_path.iterdir()) == [output]
+
+
+@pytest.mark.parametrize('horizontal_scale, vertical_scale', [(1000, 400), (5000, 1000)])
+def test_combined_station_markers_follow_sheet_boundaries(tmp_path, horizontal_scale, vertical_scale):
+    cad = Path(__file__).resolve().parents[1] / 'assets/test/cad'
+    source = cad / '본선평면선형.dxf'
+    custom = None
+    prefix = None
+    preset = load_preset('cad', horizontal_scale, vertical_scale)
+    dimensions = preset['layout']['annotations']['station_marker']
+    if horizontal_scale == 5000:
+        prefix = '서기(현)'
+        dimensions.update(radius=17, line_before=55, line_after=170, name_height=21, station_height=12,
+                          text_offset=30, name_offset=10, station_offset=20)
+        custom = tmp_path / 'custom.json'
+        custom.write_text(json.dumps(preset), encoding='utf-8')
+
+    outputs = build(
+        cad / '도각.dxf', source, cad / 'converted_dxf.dxf', tmp_path,
+        sheet_length=700, horizontal_scale=horizontal_scale, vertical_scale=vertical_scale,
+        start_sta=2400, end_sta=3800,
+        structure_label_preset=custom, station_marker_prefix=prefix,
+        station_markers=tuple(StationMarker(name, sta) for name, sta in (
+            ('시점', 2400), ('중간정거장', 2750.125), ('경계', 3100), ('종점', 3800), ('범위밖', 3801),
+        )),
+    )
+
+    expected = [
+        [('시점정거장', '2km400.00'), ('중간정거장', '2km750.13')],
+        [('경계정거장', '3km100.00'), ('종점정거장', '3km800.00')],
+    ]
+    assert len(outputs) == len(expected)
+    for (output, *_), labels in zip(outputs, expected):
+        doc = ezdxf.readfile(output)
+        msp = doc.modelspace()
+        assert not doc.audit().has_errors
+        for layer, alignment_layer in (('PLAN_STATION_MARKER', 'ZPP_PLAN_CENTER'),
+                                       ('PROFILE_STATION_MARKER', 'PLAN_PROFILE')):
+            texts = msp.query(f'TEXT[layer=="{layer}"]')
+            assert [decode_dxf_unicode(ent.dxf.text) for ent in texts] == [
+                text for name, station in labels for text in (name, f'{prefix or "STA."} {station}')
+            ]
+            circles = msp.query(f'CIRCLE[layer=="{layer}"]')
+            lines = msp.query(f'LINE[layer=="{layer}"]')
+            hatches = msp.query(f'HATCH[layer=="{layer}"]')
+            assert len(circles) == len(lines) == len(hatches) == len(labels)
+            polylines = msp.query(f'LWPOLYLINE[layer=="{alignment_layer}"]')
+            segments = []
+            for line in polylines:
+                vertices = [Vec2(xy) for xy in line.get_points('xy')]
+                segments.extend(zip(vertices, vertices[1:]))
+            for i, (circle, axis, fill) in enumerate(zip(circles, lines, hatches)):
+                point = Vec2(circle.dxf.center)
+                start, end = Vec2(axis.dxf.start), Vec2(axis.dxf.end)
+                direction = (end - start).normalize()
+                side = Vec2(-direction.y, direction.x)
+                assert circle.dxf.radius == pytest.approx(dimensions['radius'])
+                assert tuple(point) == pytest.approx(tuple(start + direction * dimensions['line_before']))
+                assert start.distance(end) == pytest.approx(dimensions['line_before'] + dimensions['line_after'])
+                assert direction.y > 0
+                assert fill.dxf.color == 1 and fill.dxf.solid_fill
+                boundary, = fill.paths
+                assert boundary.is_closed
+                assert boundary.vertices[0] == pytest.approx((*tuple(point - direction * circle.dxf.radius), 1))
+                assert boundary.vertices[1] == pytest.approx((*tuple(point + direction * circle.dxf.radius), 0))
+                name, station = texts[2*i:2*i+2]
+                assert name.dxf.height == pytest.approx(dimensions['name_height'])
+                assert station.dxf.height == pytest.approx(dimensions['station_height'])
+                for label, offset in ((name, dimensions['name_offset']), (station, -dimensions['station_offset'])):
+                    assert label.dxf.rotation == pytest.approx(direction.angle_deg)
+                    shift = Vec2(label.get_placement()[1]) - point
+                    assert shift.dot(direction) == pytest.approx(dimensions['text_offset'])
+                    assert shift.dot(side) == pytest.approx(offset)
+                touches = [(a, b) for a, b in segments if is_point_on_line_2d(start, a, b, ray=False, abs_tol=1e-7)]
+                assert touches
+                if layer == 'PLAN_STATION_MARKER':
+                    assert any(abs(direction.dot((b - a).normalize())) < 1e-7 for a, b in touches)
+                else:
+                    assert direction.angle_deg == pytest.approx(90)
+            if layer == 'PLAN_STATION_MARKER' and labels[0][0] == '시점정거장':
+                assert texts[2].dxf.rotation != pytest.approx(90)

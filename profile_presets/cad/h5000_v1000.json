@@ -123,6 +123,16 @@
       }
     },
     "annotations": {
+      "station_marker": {
+        "line_before": 71.4,
+        "line_after": 226.9,
+        "radius": 14.0,
+        "name_height": 25.0,
+        "station_height": 15.0,
+        "text_offset": 33.0,
+        "name_offset": 8.1,
+        "station_offset": 23.2
+      },
       "datum": {
         "label_dx": 11,
         "label_dy": 12,
