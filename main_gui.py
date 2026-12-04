@@ -23,6 +23,8 @@ from dxf_watcher import DXFWatcher, atomic_csv_write
 from profile_scale import ProfileScale
 from profile_drawing import DrawingOptions, create_profile_drawing, options_with_preset
 from final_plan_vip import create_final_plan
+from sierra_project import (DRAWING_DEFAULTS, METADATA_DEFAULTS, PROJECT_FILETYPES,
+                            SierraProject, load_project, save_project)
 from vertical_curve import VerticalAlignment
 from structure_gui import StructureEditor
 
@@ -88,6 +90,13 @@ class AlignmentGUI:
         self.max_grade_var = tk.StringVar(value='—')
         self.auto_var = tk.BooleanVar(value=True)
         self.dxf_path: Path | None = None
+        self.project_path: Path | None = None
+        self.project_file_var = tk.StringVar(value='저장된 프로젝트 없음')
+        self.project_metadata_vars = {key: tk.StringVar(value=value) for key, value in METADATA_DEFAULTS.items()}
+        self.project_drawing_vars = {key: tk.StringVar(value=value) for key, value in DRAWING_DEFAULTS.items()}
+        self.project_structure_vars = None
+        self._saved_project = None
+        self._combined_window = None
         self.last_vips = []
         self.last_stations = []
         self.vc_lengths = {}  # station (m) -> full vertical-curve length (m)
@@ -103,12 +112,17 @@ class AlignmentGUI:
         self.exporting = False
         self.closed = False
         self._build()
+        self._default_structure_settings = self.structure_editor.project_settings()
         self.root.after(100, self._drain_events)
         self.root.protocol('WM_DELETE_WINDOW', self.close)
 
     def _build(self):
         menu = tk.Menu(self.root)
         file_menu = tk.Menu(menu, tearoff=False)
+        file_menu.add_command(label='프로젝트 열기...', command=self.open_project)
+        file_menu.add_command(label='프로젝트 저장...', command=self.save_current_project)
+        file_menu.add_command(label='사업 정보...', command=self.edit_project_metadata)
+        file_menu.add_separator()
         file_menu.add_command(label='지반고 TXT 불러오기', command=self.open_txt)
         file_menu.add_command(label='설계 DXF 불러오기', command=self.open_dxf)
         file_menu.add_separator()
@@ -154,6 +168,12 @@ class AlignmentGUI:
         ttk.Button(controls, text='TXT 선택', command=self.open_txt).pack(side='left', padx=(0, 5))
         ttk.Button(controls, text='DXF 선택', command=self.open_dxf).pack(side='left', padx=(0, 10))
         ttk.Label(controls, textvariable=self.file_var).pack(side='left', fill='x', expand=True)
+        project_controls = ttk.Frame(source)
+        project_controls.pack(fill='x', pady=(6, 0))
+        ttk.Button(project_controls, text='프로젝트 열기', command=self.open_project).pack(side='left', padx=(0, 5))
+        ttk.Button(project_controls, text='프로젝트 저장', command=self.save_current_project).pack(side='left', padx=(0, 5))
+        ttk.Button(project_controls, text='사업 정보', command=self.edit_project_metadata).pack(side='left', padx=(0, 10))
+        ttk.Label(project_controls, textvariable=self.project_file_var).pack(side='left', fill='x', expand=True)
 
         summary = ttk.Frame(outer)
         summary.pack(fill='x', pady=5)
@@ -330,6 +350,155 @@ class AlignmentGUI:
         if path:
             self.load_file(Path(path))
 
+    def edit_project_metadata(self):
+        win = tk.Toplevel(self.root)
+        win.title('사업 정보')
+        win.transient(self.root)
+        frame = ttk.Frame(win, padding=12)
+        frame.pack(fill='both', expand=True)
+        fields = {}
+        for row, (key, label) in enumerate((('project_name', '사업명'), ('route_name', '노선명'),
+                                           ('left_direction', '좌측방향'), ('right_direction', '우측방향'))):
+            ttk.Label(frame, text=label).grid(row=row, column=0, sticky='w', padx=(0, 8), pady=3)
+            field = ttk.Entry(frame, width=36)
+            field.insert(0, self.project_metadata_vars[key].get())
+            field.grid(row=row, column=1, sticky='ew', pady=3)
+            fields[key] = field
+        frame.columnconfigure(1, weight=1)
+
+        def apply():
+            for key, field in fields.items():
+                self.project_metadata_vars[key].set(field.get().strip())
+            win.destroy()
+
+        buttons = ttk.Frame(frame)
+        buttons.grid(row=len(fields), column=0, columnspan=2, sticky='e', pady=(8, 0))
+        ttk.Button(buttons, text='적용', command=apply).pack(side='left', padx=5)
+        ttk.Button(buttons, text='취소', command=win.destroy).pack(side='left')
+        win.bind('<Return>', lambda event: apply())
+        win.bind('<Escape>', lambda event: win.destroy())
+        win.grab_set()
+        fields['project_name'].focus_set()
+
+    def combined_structure_vars(self):
+        if self.project_structure_vars is None:
+            enabled = bool(self.structure_editor.segments)
+            self.project_structure_vars = (tk.BooleanVar(value=enabled), tk.BooleanVar(value=enabled))
+        return self.project_structure_vars
+
+    def _snapshot_project(self, profile):
+        interval = float(self.interval_var.get())
+        if not math.isfinite(interval) or interval <= 0:
+            raise ValueError('증분측점 간격은 0보다 큰 유한한 숫자여야 합니다.')
+        if self.project_structure_vars is None:
+            use_structures = use_structure_settings = bool(self.structure_editor.segments)
+        else:
+            use_structures, use_structure_settings = (var.get() for var in self.project_structure_vars)
+        return SierraProject(
+            profile=profile,
+            metadata={key: var.get().strip() for key, var in self.project_metadata_vars.items()},
+            drawing={key: var.get().strip() for key, var in self.project_drawing_vars.items()},
+            interval=interval, auto_watch=self.auto_var.get(), curve_lengths=dict(self.vc_lengths),
+            segments=list(self.structure_editor.segments),
+            structure_settings=self.structure_editor.project_settings(),
+            use_structures=use_structures, use_structure_settings=use_structure_settings,
+        )
+
+    def _confirm_project_replacement(self):
+        source = self.dxf_path or (self._saved_project.profile if self._saved_project else None)
+        if source is None:
+            return True
+        try:
+            current = self._snapshot_project(source)
+            if self._saved_project is None:
+                unmodified = (not current.curve_lengths and not current.segments
+                              and current.metadata == METADATA_DEFAULTS and current.drawing == DRAWING_DEFAULTS
+                              and current.structure_settings == self._default_structure_settings)
+            else:
+                unmodified = current == self._saved_project
+        except ValueError:
+            unmodified = False
+        return (self._vc_editor is None and unmodified) or messagebox.askyesno(
+            '프로젝트 교체', '현재 프로젝트를 먼저 저장하지 않고 다른 설계를 열까요?', parent=self.root,
+        )
+
+    def save_current_project(self, profile=None, *, parent=None):
+        parent = parent or self.root
+        try:
+            if not self._commit_vc_edit():
+                raise ValueError(self.vc_edit_status.get())
+            source = Path(profile).resolve() if profile else self.dxf_path
+            if source is None or source.suffix.lower() != '.dxf' or not source.is_file():
+                raise ValueError('저장할 프로젝트의 종단 DXF를 선택하세요.')
+            if self.dxf_path is not None and source != self.dxf_path:
+                raise ValueError('이 종단 DXF를 프로젝트에 저장하려면 메인 화면에서 먼저 불러오세요.')
+            project = self._snapshot_project(source)
+            self._validate_project_curves(project)
+            current = self.project_path or source.with_suffix('.sierra.json')
+            filename = filedialog.asksaveasfilename(
+                parent=parent, title='프로젝트 저장', filetypes=PROJECT_FILETYPES,
+                defaultextension='.sierra.json', initialdir=str(current.parent), initialfile=current.name,
+            )
+            if not filename:
+                return
+            path = Path(filename).resolve()
+            save_project(project, path)
+        except (OSError, ValueError, ezdxf.DXFError) as exc:
+            messagebox.showerror('프로젝트 저장 실패', str(exc), parent=parent)
+            return
+        self._set_project_file(path, project)
+        self._log(f'프로젝트 저장: {path}')
+
+    def open_project(self, *, parent=None):
+        parent = parent or self.root
+        filename = filedialog.askopenfilename(parent=parent, title='프로젝트 열기', filetypes=PROJECT_FILETYPES)
+        if not filename:
+            return
+        try:
+            path = Path(filename).resolve()
+            project = load_project(path)
+            self._validate_project_curves(project)
+            if not self._confirm_project_replacement():
+                return
+            self.structure_editor.restore_project_settings(self._default_structure_settings | project.structure_settings)
+        except (OSError, ValueError, ezdxf.DXFError) as exc:
+            messagebox.showerror('프로젝트 열기 실패', str(exc), parent=parent)
+            return
+        self.interval_var.set(str(project.interval))
+        self.auto_var.set(project.auto_watch)
+        self.vc_lengths = project.curve_lengths.copy()
+        self.structure_editor.restore_project_segments(project.segments)
+        for variables, values in ((self.project_metadata_vars, project.metadata),
+                                  (self.project_drawing_vars, project.drawing)):
+            for key, value in values.items():
+                variables[key].set(value)
+        structures, settings = self.combined_structure_vars()
+        structures.set(project.use_structures)
+        settings.set(project.use_structure_settings)
+        self._set_project_file(path, project)
+        self._activate_profile(project.profile)
+        self._log(f'프로젝트 열기: {path}')
+
+    def _set_project_file(self, path, snapshot):
+        self.project_path = path
+        self._saved_project = snapshot
+        self.project_file_var.set(str(path) if path else '저장된 프로젝트 없음')
+
+    @staticmethod
+    def _validate_project_curves(project):
+        if not project.curve_lengths:
+            return
+        from dxf_reader import extract_profile
+
+        vips = extract_profile(project.profile)
+        indexes = {p.sta: i for i, p in enumerate(vips[1:-1], 1)}
+        missing = project.curve_lengths.keys() - indexes.keys()
+        if missing:
+            stations = ', '.join(f'{sta:g}' for sta in sorted(missing))
+            raise ValueError(f'종단 DXF에 저장할 종곡선의 내부 VIP가 없습니다 (STA {stations}).')
+        VerticalAlignment([(p.sta, p.elevation) for p in vips],
+                          {indexes[sta]: length for sta, length in project.curve_lengths.items()})
+
     def load_file(self, path: Path):
         path = path.expanduser().resolve()
         if not path.is_file():
@@ -354,10 +523,27 @@ class AlignmentGUI:
         elif path.suffix.lower() != '.dxf':
             messagebox.showwarning('지원하지 않는 형식', 'TXT 또는 DXF만 불러올 수 있습니다.')
             return
+        current_source = self.dxf_path or (self._saved_project.profile if self._saved_project else None)
+        if current_source is not None and path != current_source:
+            if not self._confirm_project_replacement():
+                return
+            self._set_project_file(None, None)
+            self.vc_lengths.clear()
+            self.structure_editor.clear_for_new_project()
+            for variables, defaults in ((self.project_metadata_vars, METADATA_DEFAULTS),
+                                        (self.project_drawing_vars, DRAWING_DEFAULTS)):
+                for key, value in defaults.items():
+                    variables[key].set(value)
+            if self.project_structure_vars is not None:
+                for var in self.project_structure_vars:
+                    var.set(False)
+        self._activate_profile(path)
+
+    def _activate_profile(self, path):
         self.stop_watch()
         self.dxf_path = path
-        self.vc_lengths.clear()
-        self.structure_editor.clear_for_new_project()
+        if self._combined_window is not None and self._combined_window.winfo_exists():
+            self._combined_window.vars['profile'].set(str(path))
         self.file_var.set(str(path))
         self._clear_results()
         self.status_var.set('DXF 감시 준비')
@@ -748,7 +934,7 @@ class AlignmentGUI:
         split_var = tk.BooleanVar(value=False)
         split_length_var = tk.StringVar(value='700')
         datum_var = tk.BooleanVar(value=True)
-        alignment_var = tk.StringVar(value=getattr(self, 'last_alignment_dxf', ''))
+        alignment_var = tk.StringVar(value=self.project_drawing_vars['plan'].get())
         profile_var = tk.BooleanVar(value=True)
         plan_var = tk.BooleanVar(value=bool(alignment_var.get()))
         ttk.Label(frame, text='도면 모드').grid(row=0, column=0, sticky='w', pady=5)
@@ -837,7 +1023,7 @@ class AlignmentGUI:
                 except (OSError, ValueError, TypeError) as exc:
                     messagebox.showerror('커스텀 프리셋 오류', str(exc), parent=win)
                     return
-            self.last_alignment_dxf = plan_path
+            self.project_drawing_vars['plan'].set(plan_path)
             result['value'] = (DrawingOptions(horizontal_scale=h, vertical_scale=v,
                 drawing_mode=mode_var.get(), vertical_exaggeration_enabled=exaggeration_var.get(),
                 station_interval=(20 if h <= 1000 else 100 if h <= 5000 else 500),
@@ -1027,6 +1213,8 @@ class AlignmentGUI:
         win.title('사용자 매뉴얼')
         win.geometry('670x430')
         content = (
+            '프로젝트 열기 / 저장\n사업 정보, 입력 도면 경로, 종곡선, 구조물과 종평면도 설정을 프로젝트 JSON으로 관리합니다.\n'
+            '프로젝트를 옮길 때는 연결된 입력 도면과 설정 파일도 함께 옮기세요.\n\n'
             '1. TXT 입력\n측점과 지반고를 공백으로 구분한 TXT를 불러옵니다.\n'
             'converted_dxf.dxf가 없을 때만 생성합니다. 기존 설계는 덮어쓰지 않습니다.\n\n'
             '2. CAD 종단 설계\nGROUND_PROFILE은 지반고입니다.\n'
@@ -1053,7 +1241,10 @@ class AlignmentGUI:
 
     def open_combined_plan_profile(self):
         from combined_plan_profile.gui import open_combined_plan_profile_gui
-        open_combined_plan_profile_gui(self.root, self)
+        if self._combined_window is None or not self._combined_window.winfo_exists():
+            self._combined_window = open_combined_plan_profile_gui(self.root, self)
+        else:
+            self._combined_window.lift()
 
 def main():
     root = RootClass()

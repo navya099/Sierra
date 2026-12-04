@@ -17,6 +17,8 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+from sierra_project import DRAWING_DEFAULTS, METADATA_DEFAULTS
+
 
 class CombinedPlanProfileWindow(tk.Toplevel):
     def __init__(self, parent, owner=None):
@@ -29,29 +31,15 @@ class CombinedPlanProfileWindow(tk.Toplevel):
         self.process = None
         self.running = False
         self._closing = False
-        self.vars = {
-            'plan': tk.StringVar(value=str(getattr(owner, 'last_alignment_dxf', '') or '')),
-            'profile': tk.StringVar(value=str(getattr(owner, 'dxf_path', '') or '')),
-            'output_dir': tk.StringVar(),
-            'template': tk.StringVar(),
-            'titleblock_config': tk.StringVar(),
-            'structures_csv': tk.StringVar(),
-            'structure_settings_json': tk.StringVar(),
-            'structure_label_preset': tk.StringVar(),
-            'sheet_length': tk.StringVar(value='700'),
-            'horizontal_scale': tk.StringVar(value='1000'),
-            'vertical_scale': tk.StringVar(value='400'),
-            'station_origin': tk.StringVar(value='0'),
-            'start_sta': tk.StringVar(),
-            'end_sta': tk.StringVar(),
-            'project_name': tk.StringVar(),
-            'route_name': tk.StringVar(),
-            'left_direction': tk.StringVar(value='서울쪽'),
-            'right_direction': tk.StringVar(value='부산쪽'),
-        }
-        editor = getattr(owner, 'structure_editor', None)
-        self.use_structures = tk.BooleanVar(value=bool(getattr(editor, 'segments', [])))
-        self.use_structure_settings = tk.BooleanVar(value=bool(getattr(editor, 'segments', [])))
+        if owner is None:
+            self.vars = {key: tk.StringVar(value=value)
+                         for key, value in (DRAWING_DEFAULTS | METADATA_DEFAULTS).items()}
+            self.use_structures = tk.BooleanVar(value=False)
+            self.use_structure_settings = tk.BooleanVar(value=False)
+        else:
+            self.vars = owner.project_drawing_vars | owner.project_metadata_vars
+            self.use_structures, self.use_structure_settings = owner.combined_structure_vars()
+        self.vars['profile'] = tk.StringVar(value=str(getattr(owner, 'dxf_path', '') or ''))
         self._build()
         self.protocol('WM_DELETE_WINDOW', self._close)
         self.after(100, self._poll)
@@ -99,6 +87,10 @@ class CombinedPlanProfileWindow(tk.Toplevel):
         ttk.Button(actions, text='실행 명령 미리보기', command=self._preview).pack(side='left', padx=(0, 8))
         self.run_button = ttk.Button(actions, text='종평면도 생성', command=self._start)
         self.run_button.pack(side='left')
+        if self.owner is not None:
+            ttk.Button(actions, text='프로젝트 열기', command=lambda: self.owner.open_project(parent=self)).pack(side='left', padx=(8, 4))
+            ttk.Button(actions, text='프로젝트 저장', command=lambda: self.owner.save_current_project(
+                self.vars['profile'].get().strip(), parent=self)).pack(side='left')
         ttk.Button(actions, text='닫기', command=self._close).pack(side='right')
         log_frame = ttk.LabelFrame(container, text='실행 로그', padding=5)
         log_frame.pack(fill='both', expand=True)

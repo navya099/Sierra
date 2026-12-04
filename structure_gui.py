@@ -1284,3 +1284,39 @@ class StructureEditor(ttk.Frame):
     def clear_for_new_project(self):
         if self.segments:
             self.segments=[];self.dirty=False;self._refresh()
+
+    def _project_setting_vars(self):
+        names = (
+            'earthwork_vars', 'settings_vars', 'girder_vars', 'pier_vars',
+            'bridge_color_vars', 'plan_pier_vars', 'plan_section_path', 'plan_abutment_path',
+            'tunnel_vars', 'portal_vars', 'portal_width_var', 'portal_enabled',
+            'portal_mode', 'portal_custom_path', 'portal_plan_mode', 'portal_plan_custom_path',
+            'tunnel_cover_var', 'tunnel_lining_var', 'tunnel_section_mode', 'tunnel_section_path',
+            'plan_label_enabled', 'plan_label_vars', 'label_vars', 'label_custom_prefix',
+        )
+        return {name: getattr(self, name) for name in names}
+
+    def project_settings(self):
+        return {name: [var.get() for var in variables] if isinstance(variables, list) else variables.get()
+                for name, variables in self._project_setting_vars().items()}
+
+    def restore_project_settings(self, settings):
+        variables = self._project_setting_vars()
+        updates = []
+        for name, value in settings.items():
+            target = variables.get(name)
+            if isinstance(target, list):
+                if not isinstance(value, list) or len(value) != len(target) or not all(isinstance(x, str) for x in value):
+                    raise ValueError(f'프로젝트 구조물 설정 형식 오류: {name}')
+                updates.extend(zip(target, value))
+            else:
+                if target is None or type(value) is not type(target.get()):
+                    raise ValueError(f'프로젝트 구조물 설정 형식 오류: {name}')
+                updates.append((target, value))
+        for target, value in updates:
+            target.set(value)
+
+    def restore_project_segments(self, segments):
+        self.segments = list(segments)
+        self.dirty = False
+        self._refresh()
