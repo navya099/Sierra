@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import ezdxf
@@ -11,6 +12,7 @@ from bridge_plan_pier import PlanPierSettings
 from combined_plan_profile.combined_plan_profile_v1_8a import build
 from combined_plan_profile.plan_structure_renderer_b9 import PlanStructureSettings
 from horizontal_design import HorizontalPlan
+from profile_presets.loader import load_preset
 from station_markers import StationMarker
 from structure_engine import StructureSegment
 from structure_label import LabelSettings
@@ -93,22 +95,32 @@ def test_combined_station_markers_follow_sheet_boundaries(tmp_path, project_plan
     cad = Path(__file__).resolve().parents[1] / 'assets/test/cad'
     source = cad / '본선평면선형.dxf'
     plan = None
+    custom = None
+    prefix = None
+    preset = load_preset('cad', horizontal_scale, vertical_scale)
+    dimensions = preset['layout']['annotations']['station_marker']
     if project_plan:
         plan = HorizontalPlan(ezdxf.new(), {'ips': []}, 100.0, [(0, 0), (1800, 0)], 1.0)
         source = None
+        prefix = '서기(현)'
+        dimensions.update(radius=17, line_before=55, line_after=170, name_height=21, station_height=12,
+                          text_offset=30, name_offset=10, station_offset=20)
+        custom = tmp_path / 'custom.json'
+        custom.write_text(json.dumps(preset), encoding='utf-8')
 
     outputs = build(
         cad / '도각.dxf', source, cad / 'converted_dxf.dxf', tmp_path,
         sheet_length=700, horizontal_scale=horizontal_scale, vertical_scale=vertical_scale,
         start_sta=100, end_sta=1500, horizontal_plan=plan,
+        structure_label_preset=custom, station_marker_prefix=prefix,
         station_markers=tuple(StationMarker(name, sta) for name, sta in (
             ('시점역', 100), ('중간역', 450.125), ('경계역', 800), ('종점역', 1500), ('범위밖', 1501),
         )),
     )
 
     expected = [
-        ['시점역  0km100.00', '중간역  0km450.13'],
-        ['경계역  0km800.00', '종점역  1km500.00'],
+        [('시점역', '0km100.00'), ('중간역', '0km450.13')],
+        [('경계역', '0km800.00'), ('종점역', '1km500.00')],
     ]
     assert len(outputs) == len(expected)
     for (output, *_), labels in zip(outputs, expected):
@@ -118,15 +130,39 @@ def test_combined_station_markers_follow_sheet_boundaries(tmp_path, project_plan
         for layer, alignment_layer in (('PLAN_STATION_MARKER', 'ZPP_PLAN_CENTER'),
                                        ('PROFILE_STATION_MARKER', 'PLAN_PROFILE')):
             texts = msp.query(f'TEXT[layer=="{layer}"]')
-            assert [decode_dxf_unicode(ent.dxf.text) for ent in texts] == labels
-            assert all(ent.dxf.height == 2.5 * horizontal_scale / 1000 for ent in texts)
+            assert [decode_dxf_unicode(ent.dxf.text) for ent in texts] == [
+                text for name, station in labels for text in (name, f'{prefix or "STA."} {station}')
+            ]
             circles = msp.query(f'CIRCLE[layer=="{layer}"]')
-            assert len(circles) == len(labels)
+            lines = msp.query(f'LINE[layer=="{layer}"]')
+            hatches = msp.query(f'HATCH[layer=="{layer}"]')
+            assert len(circles) == len(lines) == len(hatches) == len(labels)
             polylines = msp.query(f'LWPOLYLINE[layer=="{alignment_layer}"]')
             segments = []
             for line in polylines:
                 vertices = [Vec2(xy) for xy in line.get_points('xy')]
                 segments.extend(zip(vertices, vertices[1:]))
-            for circle in circles:
+            for i, (circle, axis, fill) in enumerate(zip(circles, lines, hatches)):
                 point = Vec2(circle.dxf.center)
+                x, y = point
+                assert circle.dxf.radius == pytest.approx(dimensions['radius'])
+                assert axis.dxf.start.y == axis.dxf.end.y == pytest.approx(y)
+                assert axis.dxf.start.x <= x <= axis.dxf.end.x
+                assert fill.dxf.color == 1 and fill.dxf.solid_fill
+                boundary, = fill.paths
+                assert boundary.is_closed
+                assert boundary.vertices[0] == pytest.approx((x - circle.dxf.radius, y, 1))
+                assert boundary.vertices[1] == pytest.approx((x + circle.dxf.radius, y, 0))
+                name, station = texts[2*i:2*i+2]
+                assert name.dxf.height == pytest.approx(dimensions['name_height'])
+                assert station.dxf.height == pytest.approx(dimensions['station_height'])
+                name_xy, station_xy = name.get_placement()[1], station.get_placement()[1]
+                assert abs(name_xy.x - x) == pytest.approx(dimensions['text_offset'])
+                assert name_xy.x == pytest.approx(station_xy.x)
+                assert name_xy.y - y == pytest.approx(dimensions['name_offset'])
+                assert y - station_xy.y == pytest.approx(dimensions['station_offset'])
                 assert any(is_point_on_line_2d(point, a, b, ray=False, abs_tol=1e-7) for a, b in segments)
+            if labels[0][0] == '시점역':
+                assert lines[1].dxf.end.x - lines[1].dxf.start.x == pytest.approx(
+                    dimensions['line_before'] + dimensions['line_after']
+                )

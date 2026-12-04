@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import math
 from ezdxf.enums import TextEntityAlignment
-from structure_label import label_lines, LabelSettings, station_text
+from structure_label import label_lines, LabelSettings, station_label
 
 @dataclass(frozen=True)
 class PlanLabelSettings:
@@ -42,7 +42,7 @@ def draw_plan_structure_labels(msp,structures,settings,label_settings,*,points,d
             nx,ny=-ty,tx
             x+=nx*settings.offset;y+=ny*settings.offset
             # Retain common name/length formatter; update station for each end.
-            endpoint_lines=(lines[0], f'{label_settings.station_prefix} {station_text(endpoint)} L={st.length:,.2f}')
+            endpoint_lines=(lines[0], f'{station_label(endpoint, label_settings.station_prefix)} L={st.length:,.2f}')
             # Both TEXT lines share the same tangent-direction start anchor.
             # The station line is below the title in the text-local normal
             # direction; no leader lines or end-station labels.

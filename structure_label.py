@@ -68,6 +68,11 @@ def station_text(sta):
     km, rem = divmod(hundredths, 100000)
     return f'{sign}{km}km{rem/100:06.2f}'
 
+
+def station_label(sta, prefix):
+    return f'{prefix} {station_text(sta)}'
+
+
 def label_lines(structure, settings):
     kind = structure.kind
     if kind not in ('BRIDGE','TUNNEL'):
@@ -75,7 +80,7 @@ def label_lines(structure, settings):
     name = structure.name.strip() or ('교량' if kind == 'BRIDGE' else '터널')
     # The bridge type is global until a per-structure type is introduced.
     title = f'B.({settings.bridge_type.strip()}) {name}' if kind == 'BRIDGE' else f'T. {name}'
-    subtitle = f'{settings.station_prefix} {station_text(structure.start_sta)} L={structure.length:,.2f}'
+    subtitle = f'{station_label(structure.start_sta, settings.station_prefix)} L={structure.length:,.2f}'
     return title, subtitle
 
 def _width_estimate(text, height):

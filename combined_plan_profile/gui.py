@@ -351,6 +351,11 @@ class DrawingOutputWindow(tk.Toplevel):
         if values['station_markers'] and active_profile is not None and profile != active_profile:
             raise ValueError('정거장을 적용할 종단 DXF를 메인 화면에서 먼저 불러오세요.')
         segments, profile_settings, plan_settings = self._structure_inputs(profile)
+        values['station_marker_prefix'] = None
+        if values['station_markers'] and profile_settings is None:
+            editor = getattr(self.owner, 'structure_editor', None)
+            if editor is not None:
+                values['station_marker_prefix'] = editor.label_settings().station_prefix
         return values, vc, segments, profile_settings, plan_settings
 
     def _structure_inputs(self, profile):
@@ -475,6 +480,7 @@ class DrawingOutputWindow(tk.Toplevel):
                 plan=values['plan'] or None, profile=values['profile'], output_dir=values['output_dir'],
                 horizontal_plan=horizontal_plan,
                 station_markers=values['station_markers'],
+                station_marker_prefix=values['station_marker_prefix'],
                 sheet_length=float(values['sheet_length']), horizontal_scale=float(values['horizontal_scale']),
                 vertical_scale=float(values['vertical_scale']), station_origin=float(values['station_origin'] or 0),
                 start_sta=float(values['start_sta']) if values['start_sta'] else None,
