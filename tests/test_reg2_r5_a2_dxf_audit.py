@@ -61,7 +61,10 @@ def audit(dxf, preset_path, legacy=None, datum_left=None, graph_datum_y=None, po
     interval = float(style['labels']['interval_m'])
     height = float(style['labels']['text_height'])
     leader = float(style['labels']['leader_length'])
+    horizontal_scale = float(preset['horizontal_scale'])
     vertical_scale = float(preset['vertical_scale'])
+    # CAD uses metres in modelspace. Report output uses paper millimetres.
+    units_per_metre = (horizontal_scale if preset['mode'] == 'cad' else 1000.0) / vertical_scale
     ents = read_entities(dxf)
     pole = [e for e in ents if e.dxf.layer in POLE_LAYERS]
     solids = [e for e in pole if e.dxftype() == 'SOLID' and e.dxf.layer == 'ELEVATION_POLE']
@@ -145,12 +148,12 @@ def audit(dxf, preset_path, legacy=None, datum_left=None, graph_datum_y=None, po
                     for (x, entries), datum in zip(sorted_columns, datums):
                         for value, text_y in entries:
                             leader_y = text_y - 3.0
-                            expected_y = graph_datum_y + (value - datum) * 1000.0 / vertical_scale
+                            expected_y = graph_datum_y + (value - datum) * units_per_metre
                             check(near(leader_y, expected_y, 1e-3),
                                   f'Pole X={x:g}, datum={datum:g}, EL.{value:g}: label Y={leader_y:g} expected {expected_y:g}')
                     print(f'[DATUM] groups={len(sorted_columns)} datums={datums} graph_datum_y={graph_datum_y:g}')
 
-        expected_dy = interval * 1000.0 / vertical_scale
+        expected_dy = interval * units_per_metre
         for x, entries in sorted(label_columns.items()):
             entries.sort(key=lambda item: item[1])
             for (v0, y0), (v1, y1) in zip(entries, entries[1:]):

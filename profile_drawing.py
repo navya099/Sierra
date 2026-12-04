@@ -497,16 +497,13 @@ def create_profile_drawing(source_dxf: str | Path, output_dxf: str | Path,
         )
 
         if options.elevation_pole_labels:
-            # Use the EXACT inverse of ProfileLayout.elevation_y(), including
-            # the datum at the left edge of the sheet. The pole is located in
-            # the left label column, so its labels refer to that datum only.
-            # Subsequent datum breaks are already marked in the profile graph.
+            # Use the profile transform and the datum of this pole's segment.
             _layer(doc, 'ELEVATION_POLE_TEXT', 7, 0)
-            graph_datum_y = layout.origin_y + options.plot_lower_y
-            el_bottom = datum_left + (pole_bottom - graph_datum_y) * options.vertical_scale / 1000.0
-            el_top = datum_left + (pole_top - graph_datum_y) * options.vertical_scale / 1000.0
-            # 8m corresponds to 20 drawing mm at V=400. For other scales,
-            # keep a minimum spacing of 18mm to avoid overlapping text.
+            graph_datum_y = display_el(datum_left, datum_left)
+            units_per_metre = transform.y_units_per_metre
+            el_bottom = datum_left + (pole_bottom - graph_datum_y) / units_per_metre
+            el_top = datum_left + (pole_top - graph_datum_y) / units_per_metre
+            # With no preset interval, aim for at least 18 mm on paper.
             nice_steps = (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000)
 
             legacy_step = next(
@@ -537,7 +534,7 @@ def create_profile_drawing(source_dxf: str | Path, output_dxf: str | Path,
 
 
             for el in _multiples(el_bottom, el_top, label_step):
-                y = graph_datum_y + (el - datum_left) * 1000.0 / options.vertical_scale
+                y = display_el(el, datum_left)
                 if not pole_bottom - 1e-7 <= y <= pole_top + 1e-7:
                     continue
                 # v1.9-B.3.3: SAMPLE_ELEVATION_POLE.dxf uses a 13.75 mm
