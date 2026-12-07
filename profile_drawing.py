@@ -783,7 +783,7 @@ def create_profile_drawing(source_dxf: str | Path, output_dxf: str | Path,
                   layout.origin_y + layout.alignment_top - station_inset,
                   station_height, 'BAND_TEXT', rotation=station_rotation)
     alignment_info = {'curve_count': 0, 'curve_visible_count': 0, 'curve_source': None}
-    if options.horizontal_alignment_dxf and options.include_alignment_placeholder:
+    if options.include_alignment_placeholder and (options.horizontal_alignment_dxf or alignment_data is not None):
         #P3-B
         alignment_info = draw_alignment_band(
             msp, options.horizontal_alignment_dxf, start, end,

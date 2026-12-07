@@ -11,7 +11,7 @@ from profile_presets.loader import load_preset, load_preset_file
 from profile_presets.runtime import to_drawing_preset
 from profile_presets.plan_annotation_style import plan_style_from_preset
 from profile_presets.station_marker_style import station_marker_style_from_preset
-from plan_geometry import position_and_tangent_at
+from plan_geometry import measure_centerline, position_and_tangent_at, read_fl
 from structure_label import LabelSettings, ProfileLabelStyle
 from profile_calculator import read_ground_points
 from dxf_reader import extract_profile
@@ -76,15 +76,19 @@ class SierraLogFilter:
 
 
 def _prepare_plan_context(plan, structures, structure_settings_json, station_origin, *,
-                          label_style=None, horizontal_scale=1000., plan_structure_settings=None):
+                          label_style=None, horizontal_scale=1000., plan_structure_settings=None,
+                          horizontal_plan=None):
     t0=perf_counter()
-    source_doc=ezdxf.readfile(str(plan))
-    from plan_geometry import read_fl
-    fl_points, fl_distances = read_fl(source_doc)
-    fl_ents = [e for e in source_doc.modelspace().query('LWPOLYLINE')
-               if e.dxf.layer.casefold() == 'fl']
-    fl_global_width = float(fl_ents[0].dxf.get('const_width', 0.0))
-    print(f"[성능] PLAN 원본 읽기+FL: {perf_counter()-t0:.2f}초",flush=True)
+    if horizontal_plan is None:
+        source_doc = ezdxf.readfile(str(plan))
+        fl_points, fl_distances = read_fl(source_doc)
+        fl = next(e for e in source_doc.modelspace().query('LWPOLYLINE') if e.dxf.layer.casefold() == 'fl')
+        fl_global_width = float(fl.dxf.get('const_width', 0.0))
+    else:
+        source_doc = horizontal_plan.document
+        fl_points, fl_distances = measure_centerline(horizontal_plan.centerline)
+        fl_global_width = horizontal_plan.centerline_width
+    print(f"[성능] PLAN 원본 준비+FL: {perf_counter()-t0:.2f}초",flush=True)
     plan_structure_cache = build_structure_cache(
         structures, fl_points, fl_distances, station_origin, structure_settings_json,
         label_style=label_style, horizontal_scale=horizontal_scale, drawing_mode=DrawingMode.CAD,
@@ -151,8 +155,12 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
           audit_mode='file',
           audit_debug=False, *, structures=None, profile_structure_settings=None,
           plan_structure_settings=None, vertical_curve_station_lengths=None, titleblock_config=None,
-          station_markers=(), station_marker_prefix=None):
+          horizontal_plan=None, station_markers=(), station_marker_prefix=None):
     """Build combined sheets from CLI files or in-memory design inputs."""
+    if (plan is None) == (horizontal_plan is None):
+        raise ValueError('평면선형 DXF 또는 프로젝트 평면설계 중 하나를 지정하세요.')
+    if horizontal_plan is not None:
+        station_origin = horizontal_plan.station_origin
     if titleblock_config is not None and titleblock_config_path is not None:
         raise ValueError('도각 설정은 파일 또는 메모리 중 하나만 지정하세요.')
     titleblock_config = (load_titleblock_config(titleblock_config_path) if titleblock_config is None
@@ -242,7 +250,7 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
         plot_upper_y=235.,
         sheet_start_sta=start,
         sheet_end_sta=end,
-        horizontal_alignment_dxf=str(Path(plan).resolve()),
+        horizontal_alignment_dxf=str(Path(plan).resolve()) if plan is not None else None,
         elevation_pole_solid=True,
         elevation_pole_labels=True,
         elevation_pole_at_datum_breaks=True,
@@ -251,6 +259,7 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
         layout_preset=combined_profile_preset,
     )
     # P3-B
+    alignment_data = horizontal_plan.alignment_data if horizontal_plan is not None else None
     if options.horizontal_alignment_dxf and options.include_alignment_placeholder:
         t0 = perf_counter()
         alignment_data = extract_with_stations(options.horizontal_alignment_dxf)
@@ -287,6 +296,7 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
             plan, structures, structure_settings_json, station_origin,
             label_style=plan_label_style, horizontal_scale=horizontal_scale,
             plan_structure_settings=plan_structure_settings,
+            horizontal_plan=horizontal_plan,
         )
     )
     if end_sta is None:
@@ -391,6 +401,7 @@ def build(template,plan,profile,output_dir,sheet_length=200.,horizontal_scale=10
          left_direction=left_direction,right_direction=right_direction,
          drawing_mode=DrawingMode.CAD,
          prepared_plan=prepared_plan,
+         protected_paths=(profile,),
          audit_mode=audit_mode,
          audit_debug=audit_debug,
          sheet_style=sheet_annotation_style,

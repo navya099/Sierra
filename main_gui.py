@@ -93,6 +93,7 @@ class AlignmentGUI:
         self.project_file_var = tk.StringVar(value='저장된 프로젝트 없음')
         self.project_titleblock = validate_titleblock_config({})
         self.project_metadata_vars = {key: tk.StringVar(value=value) for key, value in METADATA_DEFAULTS.items()}
+        self.project_horizontal_design = None
         self.project_station_markers = ()
         self.project_drawing_vars = {key: tk.StringVar(value=value) for key, value in DRAWING_DEFAULTS.items()}
         self._saved_project = None
@@ -121,6 +122,7 @@ class AlignmentGUI:
         file_menu.add_command(label='프로젝트 열기...', command=self.open_project)
         file_menu.add_command(label='프로젝트 저장...', command=self.save_current_project)
         file_menu.add_command(label='사업 정보...', command=self.edit_project_metadata)
+        file_menu.add_command(label='평면선형 설계...', command=self.edit_horizontal_design)
         file_menu.add_command(label='정거장 위치...', command=self.edit_station_markers)
         file_menu.add_separator()
         file_menu.add_command(label='지반고 TXT 불러오기', command=self.open_txt)
@@ -168,6 +170,7 @@ class AlignmentGUI:
         ttk.Button(project_controls, text='프로젝트 열기', command=self.open_project).pack(side='left', padx=(0, 5))
         ttk.Button(project_controls, text='프로젝트 저장', command=self.save_current_project).pack(side='left', padx=(0, 5))
         ttk.Button(project_controls, text='사업 정보', command=self.edit_project_metadata).pack(side='left', padx=(0, 10))
+        ttk.Button(project_controls, text='평면선형 설계', command=self.edit_horizontal_design).pack(side='left', padx=(0, 10))
         ttk.Button(project_controls, text='정거장 위치', command=self.edit_station_markers).pack(side='left', padx=(0, 10))
         ttk.Label(project_controls, textvariable=self.project_file_var).pack(side='left', fill='x', expand=True)
 
@@ -349,6 +352,16 @@ class AlignmentGUI:
             self.project_titleblock, apply,
         )
 
+    def edit_horizontal_design(self, *, parent=None):
+        from horizontal_design_gui import edit_horizontal_design
+
+        def apply(design):
+            self.project_horizontal_design = design
+            if self._combined_window is not None and self._combined_window.winfo_exists():
+                self._combined_window.use_project_plan.set(design is not None)
+
+        return edit_horizontal_design(parent or self.root, self.project_horizontal_design, apply)
+
     def edit_station_markers(self, *, parent=None):
         from station_markers_gui import edit_station_markers
 
@@ -371,6 +384,7 @@ class AlignmentGUI:
             structure_settings=self.structure_editor.project_settings(),
             use_structures=has_structures, use_structure_settings=has_structures,
             titleblock=validate_titleblock_config(self.project_titleblock),
+            horizontal_design=self.project_horizontal_design,
             station_markers=self.project_station_markers,
         )
 
@@ -378,10 +392,11 @@ class AlignmentGUI:
         source = self.dxf_path or (self._saved_project.profile if self._saved_project else None)
         try:
             if source is None:
-                unmodified = not self.project_station_markers
+                unmodified = self.project_horizontal_design is None and not self.project_station_markers
             elif self._saved_project is None:
                 current = self._snapshot_project(source)
                 unmodified = (not current.curve_lengths and not current.segments
+                              and current.horizontal_design is None
                               and not current.station_markers
                               and current.metadata == METADATA_DEFAULTS and current.drawing == DRAWING_DEFAULTS
                               and current.structure_settings == self._default_structure_settings
@@ -437,6 +452,7 @@ class AlignmentGUI:
             messagebox.showerror('프로젝트 열기 실패', str(exc), parent=parent)
             return
         self.project_titleblock = project.titleblock
+        self.project_horizontal_design = project.horizontal_design
         self.project_station_markers = project.station_markers
         self.interval_var.set(str(project.interval))
         self.auto_var.set(project.auto_watch)
@@ -516,6 +532,7 @@ class AlignmentGUI:
                 return
             self._set_project_file(None, None)
             self.project_titleblock = validate_titleblock_config({})
+            self.project_horizontal_design = None
             self.project_station_markers = ()
             self.vc_lengths.clear()
             self.structure_editor.clear_for_new_project()
@@ -530,6 +547,7 @@ class AlignmentGUI:
         self.dxf_path = path
         if self._combined_window is not None and self._combined_window.winfo_exists():
             self._combined_window.vars['profile'].set(str(path))
+            self._combined_window.use_project_plan.set(self.project_horizontal_design is not None)
         self.file_var.set(str(path))
         self._clear_results()
         self.status_var.set('DXF 감시 준비')

@@ -11,6 +11,7 @@ from bridge_plan import BridgePlanSection
 from bridge_plan_pier import PlanPierSettings
 from combined_plan_profile.combined_plan_profile_v1_8a import build
 from combined_plan_profile.plan_structure_renderer_b9 import PlanStructureSettings
+from horizontal_design import HorizontalPlan
 from profile_presets.loader import load_preset
 from station_markers import StationMarker
 from structure_engine import StructureSegment
@@ -60,14 +61,50 @@ def test_combined_build_draws_in_memory_structures_and_curves(tmp_path, monkeypa
     assert list(tmp_path.iterdir()) == [output]
 
 
-@pytest.mark.parametrize('horizontal_scale, vertical_scale', [(1000, 400), (5000, 1000)])
-def test_combined_station_markers_follow_sheet_boundaries(tmp_path, horizontal_scale, vertical_scale):
+def test_combined_build_uses_in_memory_horizontal_plan(tmp_path, monkeypatch):
+    cad = Path(__file__).resolve().parents[1] / 'assets/test/cad'
+    plan_doc = ezdxf.new()
+    curve = {
+        'ip_no': 1, 'curve_type': 'simplecurve', 'direction': 'LEFT', 'band_offset_mm': 6.0,
+        'stations': {'BC': 500.0, 'EC': 700.0}, 'curve_start_sta_m': 500.0, 'curve_end_sta_m': 700.0,
+        'radius_m': 2000.0, 'ia': '5°', 'tl_m': 100.0, 'cl_m': 200.0,
+    }
+    plan = HorizontalPlan(plan_doc, {'ips': [curve], 'ip_count': 1}, 50.0, [(0, 0), (600, 0), (1200, 100)], 1.0)
+
+    def reject_file_loader(*args, **kwargs):
+        raise AssertionError('The drawing should receive curve data from the horizontal design')
+
+    core = 'combined_plan_profile.combined_plan_profile_v1_8a'
+    monkeypatch.setattr(f'{core}.extract_with_stations', reject_file_loader)
+    monkeypatch.setattr(f'{core}.read_fl', reject_file_loader)
+    (output, start, end, _), = build(
+        cad / '도각.dxf', None, cad / 'converted_dxf.dxf', tmp_path,
+        sheet_length=700, end_sta=750, horizontal_plan=plan,
+    )
+
+    assert (start, end) == (50, 750)
+    doc = ezdxf.readfile(output)
+    assert not doc.audit().has_errors
+    assert doc.modelspace().query('LWPOLYLINE[layer=="ZPP_PLAN_CENTER"]')
+    assert doc.modelspace().query('*[layer=="ALIGNMENT_CURVE"]')
+    assert list(tmp_path.iterdir()) == [output]
+
+
+@pytest.mark.parametrize('project_plan, horizontal_scale, vertical_scale',
+                         [(False, 1000, 400), (False, 5000, 1000), (True, 5000, 1000)])
+def test_combined_station_markers_follow_sheet_boundaries(tmp_path, project_plan, horizontal_scale, vertical_scale):
     cad = Path(__file__).resolve().parents[1] / 'assets/test/cad'
     source = cad / '본선평면선형.dxf'
+    plan = None
+    start = 2400
     custom = None
     prefix = None
     preset = load_preset('cad', horizontal_scale, vertical_scale)
     dimensions = preset['layout']['annotations']['station_marker']
+    if project_plan:
+        plan = HorizontalPlan(ezdxf.new(), {'ips': []}, 100.0, [(0, 0), (350, 30), (870, -20), (1800, 0)], 1.0)
+        source = None
+        start = 100
     if horizontal_scale == 5000:
         prefix = '서기(현)'
         dimensions.update(radius=17, line_before=55, line_after=170, name_height=21, station_height=12,
@@ -78,14 +115,18 @@ def test_combined_station_markers_follow_sheet_boundaries(tmp_path, horizontal_s
     outputs = build(
         cad / '도각.dxf', source, cad / 'converted_dxf.dxf', tmp_path,
         sheet_length=700, horizontal_scale=horizontal_scale, vertical_scale=vertical_scale,
-        start_sta=2400, end_sta=3800,
+        start_sta=start, end_sta=start + 1400, horizontal_plan=plan,
         structure_label_preset=custom, station_marker_prefix=prefix,
         station_markers=tuple(StationMarker(name, sta) for name, sta in (
-            ('시점', 2400), ('중간정거장', 2750.125), ('경계', 3100), ('종점', 3800), ('범위밖', 3801),
+            ('시점', start), ('중간정거장', start + 350.125), ('경계', start + 700),
+            ('종점', start + 1400), ('범위밖', start + 1401),
         )),
     )
 
     expected = [
+        [('시점정거장', '0km100.00'), ('중간정거장', '0km450.13')],
+        [('경계정거장', '0km800.00'), ('종점정거장', '1km500.00')],
+    ] if project_plan else [
         [('시점정거장', '2km400.00'), ('중간정거장', '2km750.13')],
         [('경계정거장', '3km100.00'), ('종점정거장', '3km800.00')],
     ]
@@ -137,5 +178,5 @@ def test_combined_station_markers_follow_sheet_boundaries(tmp_path, horizontal_s
                     assert any(abs(direction.dot((b - a).normalize())) < 1e-7 for a, b in touches)
                 else:
                     assert direction.angle_deg == pytest.approx(90)
-            if layer == 'PLAN_STATION_MARKER' and labels[0][0] == '시점정거장':
+            if project_plan and layer == 'PLAN_STATION_MARKER' and labels[0][0] == '시점정거장':
                 assert texts[2].dxf.rotation != pytest.approx(90)

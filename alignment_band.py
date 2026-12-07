@@ -9,15 +9,13 @@ from alignment_reader import extract_with_stations
 
 def draw_alignment_band(msp, source, start, end, station_x, origin_y, text, line,
                         alignment_settings=None,  alignment_data=None): #P3-B
-    source = Path(source).expanduser().resolve()
-    if not source.is_file():
-        raise FileNotFoundError(f'평면선형 DXF가 없습니다: {source}')
-    #P3-B
-    result = (
-        alignment_data
-        if alignment_data is not None
-        else extract_with_stations(source)
-    )
+    if alignment_data is None:
+        source = Path(source).expanduser().resolve()
+        if not source.is_file():
+            raise FileNotFoundError(f'평면선형 DXF가 없습니다: {source}')
+        result = extract_with_stations(source)
+    else:
+        result = alignment_data
     ips = result['ips']
     # Preserve source chainage; never stretch/rebase horizontal data to vertical range.
     alignment_settings = alignment_settings or {}
@@ -142,6 +140,6 @@ def draw_alignment_band(msp, source, start, end, station_x, origin_y, text, line
             entity.set_placement((x_text, label_y),
                                  align=getattr(TextEntityAlignment, align_name))
             station_label_count += 1
-    return {'curve_count':len(ips),'curve_visible_count':visible,'curve_source':str(source),
-            'curve_station_range':(ips[0]['curve_start_sta_m'],ips[-1]['curve_end_sta_m']),
+    return {'curve_count':len(ips),'curve_visible_count':visible,'curve_source':str(source) if source is not None else None,
+            'curve_station_range':(ips[0]['curve_start_sta_m'],ips[-1]['curve_end_sta_m']) if ips else None,
             'curve_element_label_count':station_label_count,'diagram_line_count':line_count}

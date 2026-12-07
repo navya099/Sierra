@@ -19,12 +19,16 @@ def read_fl(doc):
     ent = matches[0]
     if ent.closed or any(abs(b) > 1e-12 for _, _, b in ent.get_points("xyb")):
         raise ValueError("FL must be an open polyline without bulges")
-    raw = [(float(x), float(y)) for x, y in ent.get_points("xy")]
-    if len(raw) < 2:
+    return measure_centerline([(float(x), float(y)) for x, y in ent.get_points("xy")])
+
+
+def measure_centerline(points):
+    """Remove coincident vertices and accumulate planar distances."""
+    if len(points) < 2:
         raise ValueError("FL must have at least two vertices")
-    clean = [raw[0]]
+    clean = [points[0]]
     distances = [0.0]
-    for point in raw[1:]:
+    for point in points[1:]:
         length = math.dist(clean[-1], point)
         if length < 1e-8:
             continue
