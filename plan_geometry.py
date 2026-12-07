@@ -1,11 +1,11 @@
-"""REG2-PERF1-A: read-only common FL geometry core.
-
-No existing Sierra module imports this yet. This phase only establishes parity.
-"""
+"""Read DXF centreline vertices and query their geometry through MyAlignment."""
 from __future__ import annotations
 
 from bisect import bisect_right
 import math
+
+from cadgeom import Point2d
+from myalignment.enitity.line_entity import LineEntity
 
 
 def read_fl(doc):
@@ -46,10 +46,10 @@ def position_and_tangent_at(sta, points, distances):
     sta = max(0.0, min(sta, distances[-1]))
     idx = min(bisect_right(distances, sta) - 1, len(points) - 2)
     a, b = points[idx], points[idx + 1]
-    dx, dy = b[0] - a[0], b[1] - a[1]
-    segment = distances[idx + 1] - distances[idx]
-    t = (sta - distances[idx]) / segment
-    return (a[0] + dx*t, a[1] + dy*t), (dx/segment, dy/segment)
+    entity = LineEntity.create(Point2d(*a), Point2d(*b))
+    fraction = (sta - distances[idx]) / (distances[idx + 1] - distances[idx])
+    point = entity.point_at(fraction * entity.length)
+    return (point.x, point.y), entity.geometry.unit_direction
 
 
 def position_at(sta, points, distances):

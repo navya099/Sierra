@@ -3,6 +3,7 @@
 """
 from pathlib import Path
 from profile_transform import DrawingMode
+from plan_geometry import position_at as alignment_position_at
 import argparse, math, sys
 from time import perf_counter
 import ezdxf
@@ -39,12 +40,8 @@ def read_alignment(path):
 
 def position_at(s,pts,ds):
     if s < -1e-7 or s>ds[-1]+1e-7: raise ValueError("측점이 FL 범위 밖")
-    from bisect import bisect_right
-    s=max(0.,min(s,ds[-1]))
-    i=min(bisect_right(ds,s)-1,len(ds)-2)
-    t=(s-ds[i])/(ds[i+1]-ds[i])
-    a,b=pts[i],pts[i+1]
-    return (a[0]+t*(b[0]-a[0]),a[1]+t*(b[1]-a[1]))
+    return alignment_position_at(s, pts, ds)
+
 
 def clip(a,b,rect):
     xmin,ymin,xmax,ymax=rect; dx=b[0]-a[0];dy=b[1]-a[1]

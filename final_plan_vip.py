@@ -4,7 +4,7 @@ Source DXFs are read-only; output is a new copy. Requires ezdxf.
 """
 from __future__ import annotations
 import argparse
-from bisect import bisect_right
+from plan_geometry import position_and_tangent_at as position_at
 import math
 from pathlib import Path
 import ezdxf
@@ -39,17 +39,6 @@ def read_fl(doc):
         clean.append(b)
         distances.append(distances[-1]+length)
     return clean,distances
-
-def position_at(sta, points, distances):
-    if sta < -1e-6 or sta > distances[-1]+1e-6:
-        raise ValueError(f'STA {sta:.3f} outside FL range 0..{distances[-1]:.3f}')
-    sta=max(0,min(sta,distances[-1]))
-    idx=min(bisect_right(distances,sta)-1,len(points)-2)
-    a,b=points[idx],points[idx+1]
-    dx,dy=b[0]-a[0],b[1]-a[1]
-    seg=distances[idx+1]-distances[idx]
-    t=(sta-distances[idx])/seg
-    return (a[0]+dx*t,a[1]+dy*t),(dx/seg,dy/seg)
 
 def fmt_grade(v):
     if abs(v)<1e-8: return 'L'

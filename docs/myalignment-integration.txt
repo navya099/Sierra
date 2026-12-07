@@ -1,0 +1,43 @@
+Sierra MyAlignment 통합
+
+설치
+  Python 3.11 이상과 MyAlignment 및 cadgeom Git 저장소에 접근 가능한
+  환경에서 python -m pip install -r requirements.txt 실행.
+
+적용 범위
+  기존 평면 DXF와 프로젝트에서 생성한 평면 중심선의 측점별 위치·접선
+  조회에는 MyAlignment LineEntity를 사용한다. DXF의 누적거리와 분할
+  기준은 기존 Sierra 규칙을 따른다.
+  계획 종단의 직선과 대칭 종곡선 표고·구배에는 ProfileTangent와
+  ProfileSymmetricParabola를 사용한다. 프로젝트 JSON과 GUI의 ‰ 단위는
+  유지하고, 라이브러리에는 소수 비율을 사용한다.
+
+평면곡선 생성 검증
+  assets/test/cad/본선평면선형.dxf의 IP, 반경 8000m, IP1 단곡선,
+  IP2~6 3차포물선으로 비교했다. Sierra가 읽은 중심선 길이는
+  103645.539366m, 같은 완화곡선 길이를 전달한 MyAlignment
+  AlignmentBuilder의 끝 측점(시작 0)은 103645.525934m였다.
+  참고로 첫 값은 DXF 절선 길이이고 두 번째 값은 라이브러리 요소 길이의
+  합이다. 요소별 주요 측점과 동일 측점 좌표까지 비교해야 차이의 원인을
+  확인할 수 있다. 아래 한국식 모델 적용 이전의 비교 결과다.
+
+3차포물선 모델 비교
+  위 103645.525934m 결과에 사용한 타입은 CubicParabola이며, 같은
+  입력으로 JapaneseCubic을 명시하면 끝 측점은 103645.544018m다.
+  MyAlignment에서 두 타입은 별개다. CubicParabola는 x=s,
+  JapaneseCubic은 x=s−s³/(40R²)를 사용한다. Tacoma에서 가져온
+  국내 철도식은 캔트로 x1을 결정하고, 완화곡선 내부에서
+  x=s−s⁵/(40R²L²), y=x³/(6R·x1)을 적용한다(R은 방향 부호 포함).
+  길이 합계가 가까워도 모델이 동등하다는 근거가 되지 않는다. 엔진 교체
+  시 국내 철도식을 별도 모델로 두고 SP·PC·CP·PS의 측점, 좌표와 접선을
+  검증 대상으로 삼는다.
+
+한국식 모델 적용
+  MyAlignment feat/korean-cubic-legacy의 e401c2f를 고정했다.
+  Sierra의 IP별 곡선 형식과 캔트 기반 완화곡선 길이, 구조물과 도면
+  주석용 측점 데이터는 기존 방식으로 준비한다. MyAlignment의
+  KoreanCubicLegacy 선형에서 해당 측점 좌표를 평가하여 DXF 중심선과
+  측점 주석 좌표를 생성한다. 계산 결과의 axis에는 해석 선형이 제공된다.
+  본선 샘플의 해석 선형 끝 측점은 103645.543971m이다. 기존 DXF의
+  절선과 새 DXF 중심선의 길이·동일 측점 좌표는 1mm 이내로 확인했다.
+  IP2~6의 SP·PC·CP·PS 좌표와 접선도 기존 국내 철도식과 비교했다.

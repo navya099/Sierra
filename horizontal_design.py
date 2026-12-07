@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from ezdxf.document import Drawing
+    from myalignment.alignment import Alignment
 
 CURVE_TYPES = {'단곡선': 'simplecurve', '완화곡선': 'cubic'}
 
@@ -27,6 +28,7 @@ class HorizontalPlan:
     station_origin: float
     centerline: list[tuple[float, float]]
     centerline_width: float
+    axis: 'Alignment | None' = None
 
 
 def load_horizontal_design(data):

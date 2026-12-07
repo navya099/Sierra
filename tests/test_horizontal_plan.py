@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 
 import ezdxf
@@ -5,6 +6,9 @@ import pytest
 
 from alignment_reader import extract_with_stations
 from combined_plan_profile.combined_plan_profile_v1_8a import build
+from horizontal_alignment.cant import calculate_parameters
+from horizontal_alignment.curve import calculate_curve
+from horizontal_alignment.math_util import calculate_angles
 from horizontal_design import HorizontalDesign
 from horizontal_plan import calculate_horizontal_plan
 from plan_geometry import measure_centerline, position_at, read_fl
@@ -23,6 +27,24 @@ def test_internal_alignment_reproduces_existing_mainline(tmp_path, monkeypatch):
                  for i, (east, north) in enumerate(vertices))
     design = HorizontalDesign(rows, design_speed=250, ballast='자갈도상', curve_types=((1, 'simplecurve'),))
     plan = calculate_horizontal_plan(design)
+    civil = [(north, east) for east, north in vertices]
+    radii = [radius for _, _, radius in rows[1:-1]]
+    _, curves, _ = calculate_curve(civil, radii, calculate_angles(civil), calculate_parameters(radii),
+                                   type_overrides=dict(design.curve_types))
+    for curve in curves:
+        if curve.curve_type != 'cubic':
+            continue
+        sign = math.copysign(1, math.remainder(curve.h2 - curve.h1, 360))
+        turn = sign * math.degrees(curve.theta_pc)
+        for element, bearing in (
+            ('sp', curve.h1), ('pc', curve.h1 + turn),
+            ('cp', curve.h2 - turn), ('ps', curve.h2),
+        ):
+            sta = getattr(curve, f'{element}_sta')
+            point = plan.axis.point_at(sta)
+            assert (point.x, point.y) == pytest.approx(getattr(curve, f'{element}_xy')[::-1], abs=1e-6, rel=0)
+            angle = plan.axis.tangent_at(sta)
+            assert math.remainder(angle - math.radians(90 - bearing), math.tau) == pytest.approx(0, abs=1e-8)
 
     legacy_points, legacy_stations = read_fl(original)
     points, stations = measure_centerline(plan.centerline)

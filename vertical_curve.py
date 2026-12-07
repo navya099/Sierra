@@ -4,8 +4,12 @@ This independent calculation module does not change approved v12.2 drawings.
 """
 from __future__ import annotations
 from dataclasses import dataclass
+from functools import cached_property
 from bisect import bisect_right
 import math
+
+from myalignment.profile.profile_symmetric_parabola import ProfileSymmetricParabola
+from myalignment.profile.profiletangent import ProfileTangent
 
 
 @dataclass(frozen=True)
@@ -25,15 +29,20 @@ class VerticalCurve:
     def algebraic_difference(self) -> float:
         return self.out_grade - self.in_grade
 
+    @cached_property
+    def _entity(self):
+        grade_in, grade_out = self.in_grade / 1000, self.out_grade / 1000
+        # Keep collinear VIPs valid even when a curve length was recorded.
+        if abs(grade_out - grade_in) < 1e-12:
+            return ProfileTangent.create(self.pvc_sta, self.pvt_sta, self.pvc_elevation, self.pvt_elevation)
+        return ProfileSymmetricParabola.create(
+            self.vip_sta, self.vip_elevation, grade_in, grade_out, self.length,
+        )
+
     def evaluate(self, station: float) -> tuple[float, float]:
         if not self.pvc_sta - 1e-8 <= station <= self.pvt_sta + 1e-8:
             raise ValueError('종곡선 범위를 벗어난 측점입니다.')
-        x = max(0., min(self.length, station - self.pvc_sta))
-        g1 = self.in_grade / 1000
-        delta = self.algebraic_difference / 1000
-        z = self.pvc_elevation + g1*x + delta*x*x/(2*self.length)
-        grade = self.in_grade + self.algebraic_difference*x/self.length
-        return z, grade
+        return self._entity.elevation_at(station), self._entity.grade_at(station) * 1000
 
     def ordinate(self, station: float) -> float:
         """Signed ordinate relative to the nearer VIP tangent (m).
@@ -87,6 +96,8 @@ class VerticalAlignment:
             if a.pvt_sta > b.pvc_sta + 1e-9:
                 raise ValueError(f'종곡선 중첩: VIP {a.vip_index}, {b.vip_index}')
         self._xs = [s for s,_ in self.vips]
+        self._tangents = [ProfileTangent.create(a[0], b[0], a[1], b[1])
+                          for a, b in zip(self.vips, self.vips[1:])]
 
     def evaluate(self, station: float) -> tuple[float, float]:
         """Return (design elevation m, instantaneous gradient permille)."""
@@ -97,8 +108,8 @@ class VerticalAlignment:
             if curve.pvc_sta <= station <= curve.pvt_sta:
                 return curve.evaluate(station)
         idx = min(bisect_right(self._xs,station)-1,len(self.grades)-1)
-        s,z = self.vips[idx]
-        return z+(station-s)*self.grades[idx]/1000, self.grades[idx]
+        tangent = self._tangents[idx]
+        return tangent.elevation_at(station), tangent.grade_at(station) * 1000
 
     def sample(self, interval: float = 25.) -> list[tuple[float,float,float]]:
         if not math.isfinite(interval) or interval <= 0:
